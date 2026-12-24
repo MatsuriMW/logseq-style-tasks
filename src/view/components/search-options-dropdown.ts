@@ -101,10 +101,14 @@ export class SearchOptionsDropdown extends BaseDropdown {
       'tag:',
       'state:',
       'priority:',
+      'blocked:',
       'content:',
+      'description:',
+      'heading:',
       'scheduled:',
       'deadline:',
       'closed:',
+      'started:',
       '[]',
     ];
 
@@ -479,14 +483,22 @@ export class SearchOptionsDropdown extends BaseDropdown {
         return 'match task state';
       case 'priority:':
         return 'match task priority';
+      case 'blocked:':
+        return 'match blocked or unblocked tasks';
       case 'content:':
         return 'match task content';
+      case 'description:':
+        return 'match task description';
+      case 'heading:':
+        return 'match enclosing heading';
       case 'scheduled:':
         return 'filter by scheduled date';
       case 'deadline:':
         return 'filter by deadline date';
       case 'closed:':
         return 'filter by closed date';
+      case 'started:':
+        return 'filter by started date';
       case '[]':
         return 'match page property';
       default:
@@ -654,7 +666,7 @@ export class SearchOptionsDropdown extends BaseDropdown {
       const focusableElements = this.getFocusableElements();
       const firstElement = focusableElements[0];
       const lastElement = focusableElements[focusableElements.length - 1];
-      const activeElement = window.activeDocument.activeElement;
+      const activeElement = this.doc.activeElement;
 
       if (e.key === 'Tab') {
         if (e.shiftKey && activeElement === firstElement) {

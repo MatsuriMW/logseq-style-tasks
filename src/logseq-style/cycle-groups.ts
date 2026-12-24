@@ -1,4 +1,4 @@
-import { Editor, MarkdownView } from 'obsidian';
+import { Editor, MarkdownFileInfo, MarkdownView } from 'obsidian';
 import type TodoTracker from '../main';
 import { CycleGroup } from './settings';
 
@@ -58,8 +58,11 @@ export class CycleGroupCommands {
         editorCheckCallback: (
           checking: boolean,
           editor: Editor,
-          view: MarkdownView,
-        ) => this.run(group.id, checking, editor, view),
+          ctx: MarkdownView | MarkdownFileInfo,
+        ) =>
+          ctx instanceof MarkdownView
+            ? this.run(group.id, checking, editor, ctx)
+            : false,
       });
       this.registered.add(id);
     }

@@ -1,15 +1,15 @@
 import { Editor, EditorPosition, MarkdownView, Notice } from 'obsidian';
 import { EditorView } from '@codemirror/view';
 import { Task, WarningPeriodInfo } from '../types/task';
-import TodoTracker from '../main';
+import type TodoTracker from '../main';
 import { detectListMarker } from '../utils/patterns';
 import { KeywordManager } from '../utils/keyword-manager';
+import { readTaskBlockFromLines } from '../utils/task-sub-bullets';
 import {
-  getTaskRemovalRange,
-  modifyLinesForMigration,
-  readTaskBlockFromLines,
-} from '../utils/task-sub-bullets';
-import { getStateTransitionManager } from './task-update-coordinator';
+  getStateTransitionManager,
+  type TaskUpdateOutcome,
+} from './task-update-coordinator';
+import type { TaskTransferResult } from './task-writer';
 import {
   getTodayDailyNote,
   isDailyNotesPluginEnabledSync,
@@ -17,14 +17,21 @@ import {
 } from '../utils/daily-note-utils';
 import {
   findDateLine,
-  findDescriptionLine,
+  findDescriptionLineInSource,
+  parseDescriptionLineInfo,
   getTaskIndent,
+  getOwnedDateLineType,
   getDateLineIndent,
   parseTableCells,
   isTableRow,
-  getCellTaskLine,
 } from '../utils/task-line-utils';
+import { splitTrailingBlockAnchor } from '../utils/block-anchor';
+import {
+  findTaskBlockAnchor,
+  relocateBlockAnchorInEditor,
+} from '../utils/task-block-anchor';
 import { TaskContextMenu } from '../view/components/task-context-menu';
+import { showReferenceRepairNotice } from '../view/components/reference-repair-notice';
 import {
   DatePicker,
   DatePickerMode,
@@ -44,6 +51,18 @@ export class EditorController {
     private plugin: TodoTracker,
     private keywordManager: KeywordManager,
   ) {}
+
+  /** Report a typed failure from a table-cell editor action once. */
+  private reportTableUpdateFailure(
+    outcome: TaskUpdateOutcome,
+    fallback: string,
+  ): void {
+    if (outcome.status === 'failed') {
+      new Notice(outcome.reason ?? fallback);
+    } else if (outcome.status === 'not-found') {
+      new Notice(fallback);
+    }
+  }
 
   /**
    * Parse a task from a line of text
@@ -134,10 +153,18 @@ export class EditorController {
 
     if (!isDateLine) return lineNumber;
 
-    // Walk upward to find parent task
+    // Walk upward to find parent task, then confirm this date line is owned by
+    // that task. A date quoted deeper than the task is body text, not one of
+    // its date lines.
     for (let i = lineNumber - 1; i >= 0; i--) {
       const prev = editor.getLine(i);
-      if (parser?.testRegex.test(prev)) return i;
+      if (parser?.testRegex.test(prev)) {
+        const taskIndent =
+          prev.match(/^[ \t]*(?:>[ \t]*)+/)?.[0] ??
+          prev.match(/^[ \t]*/)?.[0] ??
+          '';
+        return getOwnedDateLineType(line, taskIndent) !== null ? i : lineNumber;
+      }
       // Stop at empty line
       if (prev.trim() === '') break;
     }
@@ -186,6 +213,42 @@ export class EditorController {
   }
 
   /**
+   * Strip a trailing slash-command token (complete or partial, e.g. `/toggle`,
+   * `/cycl`) that invoking Obsidian's slash menu can leave on the line. Only a
+   * trailing `/<word>` is removed so ordinary prose with mid-line slashes is
+   * untouched. Returns the line unchanged when there is no such token.
+   */
+  private stripTrailingSlashCommand(line: string): string {
+    return line.replace(/\s+\/[A-Za-z][A-Za-z0-9-]*$/, '');
+  }
+
+  /**
+   * Prepare an editor line for a state change: drop slash-command text at the
+   * cursor and any trailing slash token, then return the live line content.
+   * Must run before parse so identity.rawText matches what verification reads.
+   * Cursor cleanup only applies when the cursor is on this line — after
+   * date-line resolution the target may be the parent task above the cursor.
+   */
+  private cleanLineForStateChange(editor: Editor, lineNumber: number): string {
+    const cursor = editor.getCursor();
+    const atCursor =
+      cursor.line === lineNumber
+        ? this.cleanSlashCommandFromEditorLine(editor, lineNumber)
+        : null;
+    const line = atCursor ?? editor.getLine(lineNumber);
+    const stripped = this.stripTrailingSlashCommand(line);
+    if (stripped !== line) {
+      editor.replaceRange(
+        stripped,
+        { line: lineNumber, ch: 0 },
+        { line: lineNumber, ch: line.length },
+      );
+      return stripped;
+    }
+    return line;
+  }
+
+  /**
    * Handle the toggle or update of task state at a specific line
    * @param checking - Whether this is just a check to see if the command is available
    * @param line - The line number to toggle
@@ -226,142 +289,97 @@ export class EditorController {
     // Table cell task detection
     if (isTableRow(line) && parser && !parser.testRegex.test(line)) {
       const cells = parseTableCells(line);
+      const filePath = view.file?.path ?? '';
 
-      // If cellIndex is provided (e.g., from keyword context menu), use it directly
+      const dispatchTableTask = (task: Task): void => {
+        if (checking) return;
+
+        let targetState: string = newState ?? '';
+        if (!newState) {
+          const stateManager = getStateTransitionManager(
+            this.plugin.taskUpdateCoordinator,
+            this.keywordManager,
+            this.plugin.settings?.stateTransitions,
+          );
+          targetState = stateManager.getNextState(task.state);
+        }
+
+        const coordinator = this.plugin.taskUpdateCoordinator;
+        coordinator
+          ?.updateTask({
+            task,
+            type: 'state',
+            source: 'editor',
+            newState: targetState,
+          })
+          .then((outcome) =>
+            this.reportTableUpdateFailure(outcome, 'Failed to update task'),
+          )
+          .catch((error) => {
+            new Notice('Failed to update task');
+            console.error('Error updating task:', error);
+          });
+      };
+
       if (
         cellIndex !== undefined &&
         cellIndex >= 0 &&
         cellIndex < cells.length
       ) {
-        const { content } = cells[cellIndex];
+        const content = cells[cellIndex]?.content;
         if (content) {
-          const taskLine = getCellTaskLine(content);
-          if (taskLine && parser.testRegex.test(taskLine)) {
-            const task = parser.parseLineAsTask(
-              taskLine,
-              lineNumber,
-              view.file?.path ?? '',
-            );
-            if (task) {
-              task.isTableTask = true;
-              task.tableCell = { cellIndex };
-              if (checking) return true;
-              let targetState: string = newState ?? '';
-              if (!newState) {
-                const stateManager = getStateTransitionManager(
-                  this.plugin.taskUpdateCoordinator,
-                  this.keywordManager,
-                  this.plugin.settings?.stateTransitions,
-                );
-                targetState = stateManager.getNextState(task.state);
-              }
-              this.plugin.taskUpdateCoordinator
-                ?.updateTask({
-                  task,
-                  type: 'state',
-                  source: 'editor',
-                  newState: targetState,
-                })
-                .catch((error) => {
-                  new Notice('Failed to update task');
-                  console.error('Error updating task:', error);
-                });
-              return true;
-            }
-          }
+          const task = parser.parseTableTaskFromCell(
+            content,
+            lineNumber,
+            filePath,
+            cellIndex,
+          );
+          if (task) dispatchTableTask(task);
         }
         return true;
       }
 
       const cursor = editor.getCursor();
-
-      // First pass: find the cell the cursor is in
       let foundTask = false;
+
+      // First pass: find the cell the cursor is in.
       for (let i = 0; i < cells.length; i++) {
         const { content, start, end } = cells[i];
         if (!content) continue;
         if (cursor.ch >= start && cursor.ch < end) {
-          const taskLine = getCellTaskLine(content);
-          if (taskLine && parser.testRegex.test(taskLine)) {
-            const task = parser.parseLineAsTask(
-              taskLine,
-              lineNumber,
-              view.file?.path ?? '',
-            );
-            if (task) {
-              task.isTableTask = true;
-              task.tableCell = { cellIndex: i };
-              if (checking) return true;
-              let targetState: string = newState ?? '';
-              if (!newState) {
-                const stateManager = getStateTransitionManager(
-                  this.plugin.taskUpdateCoordinator,
-                  this.keywordManager,
-                  this.plugin.settings?.stateTransitions,
-                );
-                targetState = stateManager.getNextState(task.state);
-              }
-              this.plugin.taskUpdateCoordinator
-                ?.updateTask({
-                  task,
-                  type: 'state',
-                  source: 'editor',
-                  newState: targetState,
-                })
-                .catch((error) => {
-                  new Notice('Failed to update task');
-                  console.error('Error updating task:', error);
-                });
-              foundTask = true;
-            }
+          const task = parser.parseTableTaskFromCell(
+            content,
+            lineNumber,
+            filePath,
+            i,
+          );
+          if (task) {
+            dispatchTableTask(task);
+            foundTask = true;
           }
           break;
         }
       }
 
-      // Second pass: cursor not in any cell — find first task cell on the line
-      // Handles command palette, right-click keyword, and other non-cursor-based invocations
+      // Second pass: cursor not in any cell — find first task cell on the line.
+      // Handles command palette, right-click keyword, and other non-cursor-based invocations.
       if (!foundTask) {
         for (let i = 0; i < cells.length; i++) {
           const { content } = cells[i];
           if (!content) continue;
-          const taskLine = getCellTaskLine(content);
-          if (taskLine && parser.testRegex.test(taskLine)) {
-            const task = parser.parseLineAsTask(
-              taskLine,
-              lineNumber,
-              view.file?.path ?? '',
-            );
-            if (task) {
-              task.isTableTask = true;
-              task.tableCell = { cellIndex: i };
-              if (checking) return true;
-              let targetState: string = newState ?? '';
-              if (!newState) {
-                const stateManager = getStateTransitionManager(
-                  this.plugin.taskUpdateCoordinator,
-                  this.keywordManager,
-                  this.plugin.settings?.stateTransitions,
-                );
-                targetState = stateManager.getNextState(task.state);
-              }
-              this.plugin.taskUpdateCoordinator
-                ?.updateTask({
-                  task,
-                  type: 'state',
-                  source: 'editor',
-                  newState: targetState,
-                })
-                .catch((error) => {
-                  new Notice('Failed to update task');
-                  console.error('Error updating task:', error);
-                });
-              break;
-            }
+          const task = parser.parseTableTaskFromCell(
+            content,
+            lineNumber,
+            filePath,
+            i,
+          );
+          if (task) {
+            dispatchTableTask(task);
+            break;
           }
         }
-        return true;
       }
+      return true;
     }
 
     if (!parser?.testRegex.test(line)) {
@@ -393,10 +411,13 @@ export class EditorController {
       return true;
     }
 
+    // Drop slash-command text before parse so identity.rawText matches the
+    // note verification will read (Obsidian's slash menu can leave /toggle etc.)
+    const cleanLine = this.cleanLineForStateChange(editor, lineNumber);
     const filePath = view.file?.path || '';
 
-    // Parse the task from the line for the file operation
-    const task = this.parseTaskFromLine(line, lineNumber, filePath);
+    // Parse the task from the cleaned line for the file operation
+    const task = this.parseTaskFromLine(cleanLine, lineNumber, filePath);
 
     if (task) {
       // Determine the target state
@@ -422,6 +443,9 @@ export class EditorController {
             targetState,
             'editor',
             task.tableCell?.cellIndex,
+          )
+          .then((outcome) =>
+            this.reportTableUpdateFailure(outcome, 'Failed to update task'),
           )
           .catch((error) => {
             new Notice('Failed to update task');
@@ -452,7 +476,7 @@ export class EditorController {
    * @param checking - Whether this is just a check to see if the command is available
    * @param editor - The editor instance
    * @param view - The markdown view
-   * @returns boolean indicating if the command is available (always returns true)
+   * @returns boolean indicating if the command is available (true on any line that can hold a task)
    */
   handleCycleTaskStateAtCursor(
     checking: boolean,
@@ -462,9 +486,14 @@ export class EditorController {
     // Get the current line from the editor
     const cursor = editor.getCursor();
 
-    // Use the extracted method to handle the line-based logic
-    this.handleUpdateTaskCycleStateAtLine(checking, cursor.line, editor, view);
-    return true;
+    // Cycle is available on any line (including keywordless list items); the
+    // line handler returns false only when the vault scanner is unavailable.
+    return this.handleUpdateTaskCycleStateAtLine(
+      checking,
+      cursor.line,
+      editor,
+      view,
+    );
   }
 
   /**
@@ -474,7 +503,7 @@ export class EditorController {
    * @param editor - The editor instance
    * @param view - The markdown view
    * @param newState - Optional specific state to set
-   * @returns boolean indicating if the command is available (checking returns true without verifying vault scanner)
+   * @returns boolean indicating if the command is available (false when the vault scanner is missing; otherwise true while checking, or after dispatching an update)
    */
   handleUpdateTaskCycleStateAtLine(
     checking: boolean,
@@ -498,7 +527,7 @@ export class EditorController {
     lineNumber = this.resolveTaskLineFromCursor(editor, lineNumber);
 
     // Get the line from the editor
-    const line = editor.getLine(lineNumber);
+    let line = editor.getLine(lineNumber);
 
     // Table cell task detection
     if (
@@ -509,41 +538,47 @@ export class EditorController {
       const cursor = editor.getCursor();
       const cells = parseTableCells(line);
       const parser = vaultScanner.getParser()!;
+      const filePath = view.file?.path ?? '';
 
-      // First pass: find the cell the cursor is in
+      const dispatchTableTask = (task: Task): void => {
+        let targetState: string = newState ?? '';
+        if (!newState) {
+          const stateManager = getStateTransitionManager(
+            this.plugin.taskUpdateCoordinator,
+            this.keywordManager,
+            this.plugin.settings?.stateTransitions,
+          );
+          targetState = stateManager.getCycleState(task.state);
+        }
+
+        const coordinator = this.plugin.taskUpdateCoordinator;
+        coordinator
+          ?.updateTaskState(task, targetState, 'editor')
+          .then((outcome) =>
+            this.reportTableUpdateFailure(outcome, 'Failed to update task'),
+          )
+          .catch((error) => {
+            new Notice('Failed to update task');
+            console.error('Error updating task:', error);
+          });
+      };
+
       let foundTask = false;
+
+      // First pass: find the cell the cursor is in.
       for (let i = 0; i < cells.length; i++) {
         const { content, start, end } = cells[i];
         if (!content) continue;
         if (cursor.ch >= start && cursor.ch < end) {
-          const taskLine = getCellTaskLine(content);
-          if (taskLine && parser.testRegex.test(taskLine)) {
-            const task = parser.parseLineAsTask(
-              taskLine,
-              lineNumber,
-              view.file?.path ?? '',
-            );
-            if (task) {
-              task.isTableTask = true;
-              task.tableCell = { cellIndex: i };
-              if (checking) return true;
-              let targetState: string = newState ?? '';
-              if (!newState) {
-                const stateManager = getStateTransitionManager(
-                  this.plugin.taskUpdateCoordinator,
-                  this.keywordManager,
-                  this.plugin.settings?.stateTransitions,
-                );
-                targetState = stateManager.getCycleState(task.state);
-              }
-              this.plugin.taskUpdateCoordinator
-                ?.updateTaskState(task, targetState, 'editor')
-                .catch((error) => {
-                  new Notice('Failed to update task');
-                  console.error('Error updating task:', error);
-                });
-              foundTask = true;
-            }
+          const task = parser.parseTableTaskFromCell(
+            content,
+            lineNumber,
+            filePath,
+            i,
+          );
+          if (task) {
+            dispatchTableTask(task);
+            foundTask = true;
           }
           break;
         }
@@ -556,46 +591,29 @@ export class EditorController {
         return true;
       }
 
-      // Second pass: cursor not in any cell — find first task cell on the line
-      if (!foundTask) {
-        for (let i = 0; i < cells.length; i++) {
-          const { content } = cells[i];
-          if (!content) continue;
-          const taskLine = getCellTaskLine(content);
-          if (taskLine && parser.testRegex.test(taskLine)) {
-            const task = parser.parseLineAsTask(
-              taskLine,
-              lineNumber,
-              view.file?.path ?? '',
-            );
-            if (task) {
-              task.isTableTask = true;
-              task.tableCell = { cellIndex: i };
-              if (checking) return true;
-              let targetState: string = newState ?? '';
-              if (!newState) {
-                const stateManager = getStateTransitionManager(
-                  this.plugin.taskUpdateCoordinator,
-                  this.keywordManager,
-                  this.plugin.settings?.stateTransitions,
-                );
-                targetState = stateManager.getCycleState(task.state);
-              }
-              this.plugin.taskUpdateCoordinator
-                ?.updateTaskState(task, targetState, 'editor')
-                .catch((error) => {
-                  new Notice('Failed to update task');
-                  console.error('Error updating task:', error);
-                });
-            }
-            break;
-          }
+      // Second pass: cursor not in any cell — find first task cell on the line.
+      for (let i = 0; i < cells.length; i++) {
+        const { content } = cells[i];
+        if (!content) continue;
+        const task = parser.parseTableTaskFromCell(
+          content,
+          lineNumber,
+          filePath,
+          i,
+        );
+        if (task) {
+          dispatchTableTask(task);
+          break;
         }
-        return true;
       }
+      return true;
     }
 
-    // Parse the task from the line (this will return null for lines without task keywords)
+    // Drop slash-command text before parse so identity.rawText matches the
+    // note verification will read (Obsidian's slash menu can leave /cycle etc.)
+    line = this.cleanLineForStateChange(editor, lineNumber);
+
+    // Parse the task from the cleaned line (null for lines without task keywords)
     const task = this.parseTaskFromLine(
       line,
       lineNumber,
@@ -623,7 +641,11 @@ export class EditorController {
       if (task) {
         taskUpdateCoordinator
           .updateTaskState(task, targetState, 'editor')
+          .then((outcome) =>
+            this.reportTableUpdateFailure(outcome, 'Failed to update task'),
+          )
           .catch((error) => {
+            new Notice('Failed to update task');
             console.error(
               `[TODOseq] Failed to update task cycle state at line ${lineNumber}:`,
               error,
@@ -664,7 +686,11 @@ export class EditorController {
 
         taskUpdateCoordinator
           .updateTaskState(basicTask, targetState, 'editor')
+          .then((outcome) =>
+            this.reportTableUpdateFailure(outcome, 'Failed to update task'),
+          )
           .catch((error) => {
+            new Notice('Failed to update task');
             console.error(
               `[TODOseq] Failed to update task cycle state at line ${lineNumber}:`,
               error,
@@ -686,7 +712,7 @@ export class EditorController {
    * @param checking - Whether this is just a check to see if the command is available
    * @param editor - The editor instance
    * @param view - The markdown view
-   * @returns boolean indicating if the command is available (always returns true)
+   * @returns boolean indicating if the command is available (false on non-task lines)
    */
   handleToggleTaskStateAtCursor(
     checking: boolean,
@@ -696,9 +722,14 @@ export class EditorController {
     // Get the current line from the editor
     const cursor = editor.getCursor();
 
-    // Use the extracted method to handle the line-based logic
-    this.handleUpdateTaskStateAtLine(checking, cursor.line, editor, view);
-    return true;
+    // Propagate availability: Toggle only applies to lines that already parse
+    // as a task. Non-task lines need Cycle task state instead.
+    return this.handleUpdateTaskStateAtLine(
+      checking,
+      cursor.line,
+      editor,
+      view,
+    );
   }
 
   /**
@@ -790,28 +821,45 @@ export class EditorController {
 
     if (checking) return true;
 
+    const taskLineSplit = splitTrailingBlockAnchor(line);
+    const taskLineAnchor = taskLineSplit.anchor;
+
     // Parse task to get indent
     const task = parser.parseLineAsTask(line, lineNumber, '');
     const taskIndent = task
       ? getTaskIndent(task)
       : (line.match(/^(\s*)/)?.[1] ?? '');
 
-    // Build lines array to search for existing DESCRIPTION: (stop early if possible)
-    const totalLines = Math.min(lineNumber + 10, editor.lineCount());
-    const lines: string[] = [];
-    for (let i = 0; i < totalLines; i++) {
-      lines.push(editor.getLine(i));
-    }
-
-    const existingIdx = findDescriptionLine(lines, lineNumber + 1, taskIndent);
+    // Detect an existing description before touching the task-line anchor: if
+    // one exists, selecting it must leave the editor byte-for-byte unchanged.
+    // The scan reads only through the task's metadata block.
+    const existingIdx = findDescriptionLineInSource(
+      editor,
+      lineNumber + 1,
+      taskIndent,
+      this.keywordManager,
+    );
 
     if (existingIdx >= 0) {
-      // DESCRIPTION: already exists — move cursor to end of description text
-      const descLine = editor.getLine(existingIdx);
-      const descContent = descLine.replace(/^[\s>]*DESCRIPTION:\s*/, '');
-      const descEnd = descLine.indexOf(descContent) + descContent.length;
-      editor.setCursor({ line: existingIdx, ch: descEnd });
+      // DESCRIPTION: already exists — move cursor to the end of its value,
+      // before trailing whitespace or a block anchor. Empty values still end
+      // after the DESCRIPTION: prefix.
+      const descInfo = parseDescriptionLineInfo(editor.getLine(existingIdx));
+      editor.setCursor({
+        line: existingIdx,
+        ch: descInfo?.valueEnd ?? editor.getLine(existingIdx).length,
+      });
       return true;
+    }
+
+    // Inserting DESCRIPTION directly below the task line would otherwise
+    // leave a task-line anchor stranded above the new metadata.
+    if (taskLineAnchor) {
+      editor.replaceRange(
+        taskLineSplit.text,
+        { line: lineNumber, ch: 0 },
+        { line: lineNumber, ch: line.length },
+      );
     }
 
     // Insert new DESCRIPTION: line after the task line
@@ -826,8 +874,28 @@ export class EditorController {
       { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
     );
 
-    // Position cursor after "DESCRIPTION: " for immediate typing
-    editor.setCursor({ line: insertLine, ch: descLine.length });
+    if (task) {
+      relocateBlockAnchorInEditor(
+        editor,
+        task.line,
+        getTaskIndent(task),
+        taskLineAnchor,
+      );
+    }
+
+    // Position the cursor inside the description, before any suffix the
+    // relocation placed on this line.
+    const inserted = editor.getLine(insertLine) ?? '';
+    const anchorIndex = taskLineAnchor
+      ? inserted.indexOf(`^${taskLineAnchor}`)
+      : -1;
+    editor.setCursor({
+      line: insertLine,
+      ch:
+        anchorIndex >= 0
+          ? anchorIndex
+          : Math.min(descLine.length, inserted.length),
+    });
     return true;
   }
 
@@ -1076,6 +1144,30 @@ export class EditorController {
     return dateLineIndex >= 0 ? dateLineIndex : null;
   }
 
+  /** Read the live editor buffer as lines. */
+  private editorLines(editor: Editor): string[] {
+    return Array.from({ length: editor.lineCount() }, (_, i) =>
+      editor.getLine(i),
+    );
+  }
+
+  private blockAnchorOfEditor(editor: Editor, task: Task): string | null {
+    if (
+      task.isTableTask ||
+      task.sourceFormat === 'org' ||
+      task.sourceFormat === 'code-comment'
+    ) {
+      return null;
+    }
+    return (
+      findTaskBlockAnchor(
+        this.editorLines(editor),
+        task.line,
+        getTaskIndent(task),
+      )?.anchor ?? null
+    );
+  }
+
   /**
    * Insert a new date line at the appropriate position
    * @param editor - The editor instance
@@ -1103,6 +1195,19 @@ export class EditorController {
       ? getTaskIndent(task)
       : (taskLine.match(/^(\s*)/)?.[1] ?? '');
     const dateLineIndent = task ? getDateLineIndent(task) : taskIndent;
+    const taskLineAnchor = task ? this.blockAnchorOfEditor(editor, task) : null;
+
+    const writer = this.plugin.taskEditor;
+    if (task && writer?.insertDateLineFromEditor) {
+      const result = writer.insertDateLineFromEditor(
+        editor,
+        task,
+        dateType,
+        `<${currentDate}>`,
+      );
+      this.moveCursorToDateLine(editor, result.line);
+      return;
+    }
 
     // Create the date line with the correct indent (2 spaces more than task indent)
     const dateLine = `${dateLineIndent}${dateType}: <${currentDate}>`;
@@ -1163,7 +1268,6 @@ export class EditorController {
         { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
         { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
       );
-      this.moveCursorToDateLine(editor, insertLine);
     } else if (isInsertingBeforeDateLine) {
       // Inserting before an existing date line (e.g., adding scheduled before deadline)
       // Add newline before but no newline after (since there's already a date line after)
@@ -1173,7 +1277,6 @@ export class EditorController {
         { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
         { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
       );
-      this.moveCursorToDateLine(editor, insertLine);
     } else {
       // Insert with newline before (no newline after - existing content follows naturally)
       editor.replaceRange(
@@ -1181,8 +1284,17 @@ export class EditorController {
         { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
         { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
       );
-      this.moveCursorToDateLine(editor, insertLine);
     }
+
+    if (task) {
+      relocateBlockAnchorInEditor(
+        editor,
+        task.line,
+        getTaskIndent(task),
+        taskLineAnchor,
+      );
+    }
+    this.moveCursorToDateLine(editor, insertLine);
   }
 
   /**
@@ -1290,20 +1402,26 @@ export class EditorController {
         // before reading content, so we never use stale parsed data
         this.cleanSlashCommandFromEditorLine(editor, lineNumber);
 
-        // Re-read from the now-cleaned editor
-        const editorContent = editor.getValue();
-        const editorLines = editorContent.split('\n');
-        const allLines = readTaskBlockFromLines(editorLines, task);
+        const cleanedLine = editor.getLine(lineNumber);
+        const taskToTransfer =
+          this.parseTaskFromLine(
+            cleanedLine,
+            lineNumber,
+            view.file?.path || '',
+          ) ?? task;
 
-        const currentContent = await this.plugin.app.vault.read(todayNote);
-        const newContent =
-          currentContent.trimEnd() + '\n\n' + allLines.join('\n') + '\n';
+        const writer = this.plugin.taskEditor;
+        if (!writer) {
+          new Notice('Failed to write task');
+          return;
+        }
 
-        // Write the updated content back to the file
-        await this.plugin.app.vault.modify(todayNote, newContent);
-
-        // Show notification
-        new Notice('Task copied to today daily note');
+        const result = await writer.transferTask(
+          taskToTransfer,
+          todayNote,
+          'copy',
+        );
+        this.notifyEditorTransferResult(result, 'copy');
       } catch (error) {
         console.error('[TODOseq] Failed to copy task to today:', error);
         new Notice('Failed to copy task to today');
@@ -1444,22 +1562,26 @@ export class EditorController {
         // Remove any slash command text directly from the editor line
         this.cleanSlashCommandFromEditorLine(editor, lineNumber);
 
-        const fileContent = editor.getValue();
-        const fileLines = fileContent.split('\n');
-        const allLines = readTaskBlockFromLines(fileLines, task);
+        const cleanedLine = editor.getLine(lineNumber);
+        const taskToTransfer =
+          this.parseTaskFromLine(
+            cleanedLine,
+            lineNumber,
+            view.file?.path || '',
+          ) ?? task;
 
-        const todayContent = await this.plugin.app.vault.read(todayNote);
-        const newTodayContent =
-          todayContent.trimEnd() + '\n\n' + allLines.join('\n') + '\n';
-        await this.plugin.app.vault.modify(todayNote, newTodayContent);
-
-        const { start, end } = getTaskRemovalRange(fileLines, task);
-        for (let i = end; i >= start; i--) {
-          editor.replaceRange('', { line: i, ch: 0 }, { line: i + 1, ch: 0 });
+        const writer = this.plugin.taskEditor;
+        if (!writer) {
+          new Notice('Failed to write task');
+          return;
         }
 
-        // Show notification
-        new Notice('Task moved to today daily note');
+        const result = await writer.transferTask(
+          taskToTransfer,
+          todayNote,
+          'move',
+        );
+        this.notifyEditorTransferResult(result, 'move');
       } catch (error) {
         console.error('[TODOseq] Failed to move task to today:', error);
         new Notice('Failed to move task to today');
@@ -1527,9 +1649,6 @@ export class EditorController {
       return false;
     }
 
-    // Get the migrated state keyword from settings
-    const migrateState = this.plugin.settings.migrateToTodayState;
-
     // Perform the async operation without waiting
     void (async () => {
       try {
@@ -1549,35 +1668,26 @@ export class EditorController {
         // Remove any slash command text directly from the editor line
         this.cleanSlashCommandFromEditorLine(editor, lineNumber);
 
-        const fileContent = editor.getValue();
-        const fileLines = fileContent.split('\n');
-        const allLines = readTaskBlockFromLines(fileLines, task);
+        const cleanedLine = editor.getLine(lineNumber);
+        const taskToTransfer =
+          this.parseTaskFromLine(
+            cleanedLine,
+            lineNumber,
+            view.file?.path || '',
+          ) ?? task;
 
-        const todayContent = await this.plugin.app.vault.read(todayNote);
-        const newTodayContent =
-          todayContent.trimEnd() + '\n\n' + allLines.join('\n') + '\n';
-        await this.plugin.app.vault.modify(todayNote, newTodayContent);
-
-        const taskKeyword = task.state || 'TODO';
-        const modified = modifyLinesForMigration(
-          fileLines,
-          lineNumber,
-          taskKeyword,
-          migrateState,
-        );
-
-        const updatedSource = modified.join('\n');
-        const currentSource = fileContent;
-        if (updatedSource !== currentSource) {
-          const cursor = editor.getCursor();
-          editor.setValue(updatedSource);
-          if (cursor.line < editor.lineCount()) {
-            editor.setCursor(cursor);
-          }
+        const writer = this.plugin.taskEditor;
+        if (!writer) {
+          new Notice('Failed to write task');
+          return;
         }
 
-        // Show notification
-        new Notice('Task migrated to today daily note');
+        const result = await writer.transferTask(
+          taskToTransfer,
+          todayNote,
+          'migrate',
+        );
+        this.notifyEditorTransferResult(result, 'migrate');
       } catch (error) {
         console.error('[TODOseq] Failed to migrate task to today:', error);
         new Notice('Failed to migrate task to today');
@@ -1585,6 +1695,56 @@ export class EditorController {
     })();
 
     return true;
+  }
+
+  private notifyEditorTransferResult(
+    result: TaskTransferResult,
+    action: 'copy' | 'move' | 'migrate',
+  ): void {
+    const successMessage =
+      action === 'copy'
+        ? 'Task copied to today daily note'
+        : action === 'move'
+          ? 'Task moved to today daily note'
+          : 'Task migrated to today daily note';
+    const failureMessage =
+      action === 'copy'
+        ? 'Failed to copy task to today'
+        : action === 'move'
+          ? 'Failed to move task to today'
+          : 'Failed to migrate task to today';
+
+    switch (result.status) {
+      case 'success':
+        new Notice(successMessage);
+        break;
+      case 'already-there':
+        new Notice('Task is already on today daily note');
+        break;
+      case 'stale-source':
+        new Notice('Task has changed; please try again');
+        break;
+      case 'destination-failed':
+        new Notice(failureMessage);
+        break;
+      case 'partial':
+        new Notice('Task copied, but the original could not be updated');
+        break;
+      case 'partial-references': {
+        const failed =
+          result.referenceRepairs?.reduce(
+            (total, report) => total + report.failed.length,
+            0,
+          ) ?? 0;
+        showReferenceRepairNotice(
+          this.plugin.taskEditor,
+          failed,
+          result.unreadablePaths,
+          result.referenceDiscoveryFailed,
+        );
+        break;
+      }
+    }
   }
 
   /**
@@ -1708,6 +1868,21 @@ export class EditorController {
               });
           }
         },
+        onCompleteAnyway: (task: Task) => {
+          const coordinator = this.plugin.taskUpdateCoordinator;
+          if (!coordinator) return;
+          const target =
+            coordinator.stateTransitionManager.getNextCompletedOrArchivedState(
+              task.state,
+            );
+          return coordinator.updateTask({
+            task,
+            type: 'state',
+            source: 'editor',
+            newState: target,
+            forceCompletion: true,
+          });
+        },
         onDeadlineDateChange: (
           task: Task,
           date: Date | null,
@@ -1735,6 +1910,10 @@ export class EditorController {
       {
         weekStartsOn: this.plugin.settings.weekStartsOn,
         migrateToTodayState: this.plugin.settings.migrateToTodayState,
+        enforceBlockedTasks: this.plugin.settings.enforceBlockedTasks,
+        taskWriter: this.plugin.taskEditor,
+        dependencyManager: this.plugin.taskDependencyManager,
+        taskUpdateCoordinator: this.plugin.taskUpdateCoordinator,
       },
       this.plugin.app,
       this.plugin.taskStateManager,
@@ -1825,70 +2004,80 @@ export class EditorController {
         const { content, start, end } = cells[i];
         if (!content) continue;
         if (cursor.ch >= start && cursor.ch < end) {
-          const taskLine = getCellTaskLine(content);
-          if (taskLine && parser.testRegex.test(taskLine)) {
-            const task = parser.parseLineAsTask(
-              taskLine,
-              cursor.line,
-              view.file?.path ?? '',
-            );
-            if (task) {
-              task.isTableTask = true;
-              task.tableCell = { cellIndex: i };
-              if (checking) return true;
-              const cmEditor = (view.editor as { cm?: EditorView })?.cm;
-              if (!cmEditor) return false;
-              const pos2 = editor.posToOffset({ line: cursor.line, ch: 0 });
-              const coords = cmEditor.coordsAtPos(pos2);
-              if (!coords) return false;
-              const initialDate =
-                mode === 'scheduled' ? task.scheduledDate : task.deadlineDate;
-              const initialRepeat =
-                mode === 'scheduled'
-                  ? task.scheduledDateRepeat
-                  : task.deadlineDateRepeat;
-              const datePicker = new DatePicker(
-                {
-                  onDateSelected: (
-                    date: Date | null,
-                    repeat: DateRepeatInfo | null,
-                    selectedMode: DatePickerMode,
-                  ) => {
-                    const taskUpdateCoordinator =
-                      this.plugin.taskUpdateCoordinator;
-                    if (taskUpdateCoordinator) {
-                      const updateType =
-                        selectedMode === 'scheduled'
-                          ? 'scheduled-date'
-                          : 'deadline-date';
-                      taskUpdateCoordinator
-                        .updateTask({
-                          task,
-                          type: updateType,
-                          source: 'editor',
-                          newDate: date,
-                          newRepeat: repeat,
-                        })
-                        .catch((error) => {
-                          console.error('Error updating task date:', error);
-                        });
-                    }
-                  },
+          const task = parser.parseTableTaskFromCell(
+            content,
+            cursor.line,
+            view.file?.path ?? '',
+            i,
+          );
+          if (task) {
+            if (checking) return true;
+            const cmEditor = (view.editor as { cm?: EditorView })?.cm;
+            if (!cmEditor) return false;
+            const pos2 = editor.posToOffset({ line: cursor.line, ch: 0 });
+            const coords = cmEditor.coordsAtPos(pos2);
+            if (!coords) return false;
+            const initialDate =
+              mode === 'scheduled' ? task.scheduledDate : task.deadlineDate;
+            const initialRepeat =
+              mode === 'scheduled'
+                ? task.scheduledDateRepeat
+                : task.deadlineDateRepeat;
+            const initialWarning =
+              mode === 'scheduled'
+                ? task.scheduledWarningPeriod
+                : task.deadlineWarningPeriod;
+            const datePicker = new DatePicker(
+              {
+                onDateSelected: (
+                  date: Date | null,
+                  repeat: DateRepeatInfo | null,
+                  selectedMode: DatePickerMode,
+                  warningPeriod?: WarningPeriodInfo | null,
+                ) => {
+                  const taskUpdateCoordinator =
+                    this.plugin.taskUpdateCoordinator;
+                  if (taskUpdateCoordinator) {
+                    const updateType =
+                      selectedMode === 'scheduled'
+                        ? 'scheduled-date'
+                        : 'deadline-date';
+                    taskUpdateCoordinator
+                      .updateTask({
+                        task,
+                        type: updateType,
+                        source: 'editor',
+                        newDate: date,
+                        newRepeat: repeat,
+                        newWarningPeriod: warningPeriod,
+                      })
+                      .then((outcome) =>
+                        this.reportTableUpdateFailure(
+                          outcome,
+                          'Failed to update task date',
+                        ),
+                      )
+                      .catch((error) => {
+                        new Notice('Failed to update task date');
+                        console.error('Error updating task date:', error);
+                      });
+                  }
                 },
-                { weekStartsOn: this.plugin.settings.weekStartsOn },
-              );
-              datePicker
-                .show(
-                  { x: coords.left, y: coords.top + 20 },
-                  mode,
-                  initialDate ?? undefined,
-                  initialRepeat ?? undefined,
-                )
-                .catch((error) => {
-                  console.error('Error showing date picker:', error);
-                });
-              return true;
-            }
+              },
+              { weekStartsOn: this.plugin.settings.weekStartsOn },
+            );
+            datePicker
+              .show(
+                { x: coords.left, y: coords.top + 20 },
+                mode,
+                initialDate ?? undefined,
+                initialRepeat ?? undefined,
+                initialWarning ?? undefined,
+              )
+              .catch((error) => {
+                console.error('Error showing date picker:', error);
+              });
+            return true;
           }
           break;
         }
@@ -1936,6 +2125,10 @@ export class EditorController {
       mode === 'scheduled' ? task.scheduledDate : task.deadlineDate;
     const initialRepeat =
       mode === 'scheduled' ? task.scheduledDateRepeat : task.deadlineDateRepeat;
+    const initialWarning =
+      mode === 'scheduled'
+        ? task.scheduledWarningPeriod
+        : task.deadlineWarningPeriod;
 
     // Create date picker with callbacks
     const datePicker = new DatePicker(
@@ -1944,6 +2137,7 @@ export class EditorController {
           date: Date | null,
           repeat: DateRepeatInfo | null,
           selectedMode: DatePickerMode,
+          warningPeriod?: WarningPeriodInfo | null,
         ) => {
           const taskUpdateCoordinator = this.plugin.taskUpdateCoordinator;
           if (taskUpdateCoordinator) {
@@ -1956,6 +2150,7 @@ export class EditorController {
                 source: 'editor',
                 newDate: date,
                 newRepeat: repeat,
+                newWarningPeriod: warningPeriod,
               })
               .catch((error) => {
                 new Notice('Failed to update task date');
@@ -1976,6 +2171,7 @@ export class EditorController {
         mode,
         initialDate,
         initialRepeat,
+        initialWarning,
       )
       .catch((error) => {
         new Notice('Failed to show date picker');

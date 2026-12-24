@@ -10,12 +10,24 @@ This file provides guidance to agents when working with code in this repository.
 - **TEST DRIVEN DEVELOPMENT** write or update unit tests before making changes to the codebase where unit test are appropriate (without significant mocking).
 - **DO NOT** use `console.log` for debugging, use `console.debug` instead.
 - **ALWAYS** use obsidian editor and vault APIs for file operations, do not use node.js file APIs for direct file manipulation.
-- **ALWAYS** use the `TaskWriter` to write tasks to files, do not use the editor or vault APIs directly.
+- **ALWAYS** use the `TaskWriter` to write task content to files; do not use the editor or vault APIs directly. The only exceptions are inline editor-command edits in `EditorController`, block-anchor relocation (`task-block-anchor.ts`) and reference repair (`task-reference-service.ts`).
 
 ## Guidelines
 
 - Think holistically about the problem, how do the changes fit with the rest of the plugin architecture.
 - Never use hard coded keyword checks, always use the KeywordManager.
+- **CHANGELOG entries are user-facing**: concise (one or two sentences) and written from the user's perspective — describe the fixed behaviour or the new capability, never the implementation (no internals like timers, frames, parsers, or refactors).
+- **Detailed behaviour descriptions belong in `docs/`, not `CHANGELOG.md`**: the CHANGELOG is a summary; the full, precise description of how something behaves (edge cases, modes, settings interactions, examples) goes in the relevant `docs/` page. Every change to user-visible behaviour must update `docs/` in the same PR — and implementation plans (improve skill) must include that docs update as an explicit step.
+
+## Notifications
+
+- Use an Obsidian `Notice` for a user-initiated action outcome, a blocking
+  failure, or a one-time run summary with an action.
+- Do not use a `Notice` for typing, scanning, background validation, progress,
+  or repeated refresh failures. Use an inline marker, tooltip or quiet summary
+  surface instead; log recoverable failures with `console.debug`.
+- Persistent state belongs in the UI, not in a toast. If a new diagnostic needs
+  attention, give it a stable control or panel and keep the default quiet.
 
 ## Commit Hygiene
 
@@ -41,13 +53,14 @@ git commit -F .git-commit-msg-tmp.txt
 rm .git-commit-msg-tmp.txt
 ```
 
-Trailers: `🤖 Generated with Codebuff` and `Co-Authored-By: Codebuff <noreply@codebuff.com>`.
 Do not `git push` unless the user asks.
 
 ## Build & Test
 
 - **Build**: `npm run build`
 - **Test**: `npm test`
+- **Perf (node benches)**: `npm run perf:node` — report-only; artifacts in `output/perf/`
+- **Perf (real Obsidian)**: `npm run perf:obsidian` — report-only, needs an Obsidian binary; `scripts/perf/README.md`
 - **Format**: `npm run format` - runs prettier on all files.
 - **Lint**: `npm run lint` - run format first to reduce lint errors.
 - **Single test**: `npm test -- --testNamePattern="pattern"` (Jest with regex match)
@@ -80,6 +93,7 @@ Do not `git push` unless the user asks.
 - **Editor refresh**: `refreshVisibleEditorDecorations()` uses `requestMeasure()` + `dispatch()` + `setTimeout` sequence to force decoration updates
 - **Reader view refresh**: `refreshReaderViewFormatter()` iterates leaves and calls `previewMode.rerender(true)`
 - **Regex caching**: `RegexCache` utility caches compiled regex patterns to avoid repeated compilation during vault scans and searches
+- **Native `instanceof` and windows**: Obsidian 1.16 makes `instanceof` match across windows only for `Node`/`UIEvent` derivatives. `File`, `Blob`, `DOMRect` and `URL` still do not, so check those against the owning window (`doc.defaultView!.File`) or duck-type. `.instanceOf()` is deprecated and lint-banned; native checks on those four classes are lint-banned too.
 
 ## Demo Content Guidelines
 
@@ -174,3 +188,27 @@ await page.evaluate(() => {
 ```
 
 Or use the inspection script pattern: bootstrap fixtures, launch Obsidian via the test harness, connect via CDP, then `closeObsidian(browser)` when done. See `obsidian-launcher.ts` for the full setup sequence.
+
+### Validating the installed Obsidian version
+
+The installer's `Info.plist` and `Resources/obsidian.asar` describe the bundle,
+not necessarily the running app: the in-app updater stages newer builds at
+`~/Library/Application Support/obsidian/obsidian-<version>.asar` and the app
+loads that file.
+
+- See which version is actually running by checking the asar the live process
+  has open: `lsof -p $(pgrep -f "/Obsidian") | grep .asar` — look for
+  `obsidian-<version>.asar` under `~/Library/Application Support/obsidian/`.
+- The isolated test harness stages the newest asar the standard profile's
+  updater has downloaded
+  (`~/Library/Application Support/obsidian/obsidian-<version>.asar`) into the
+  fixture `USER_DATA_DIR`, so the tests run the build the desktop app loaded.
+  It uses the installed bundle when the staged file is older, refuses to run
+  when the chosen runtime is below `manifest.json`'s `minAppVersion` (set
+  `OBSIDIAN_ALLOW_UNSUPPORTED_RUNTIME=1` to override), and stages from
+  `OBSIDIAN_RUNTIME_DIR` instead of the macOS profile path when that is set.
+- The launch log prints the staged choice before launch and the renderer's
+  `document.title` / `navigator.userAgent` after connecting.
+- In a renderer session `document.title` reflects the loaded asar, while
+  `navigator.userAgent`'s `obsidian/<ver>` can be stale shell metadata — trust
+  the title/asar, not the UA.

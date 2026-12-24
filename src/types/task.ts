@@ -1,5 +1,28 @@
 import { TFile } from 'obsidian';
 
+export type TaskPropertyKey =
+  'ID' | 'BLOCKER' | 'ARCHIVED_BLOCKER' | 'ORDERED' | 'NOBLOCKING';
+
+export type TaskPropertyIssueCode =
+  | 'malformed-drawer'
+  | 'duplicate-drawer'
+  | 'duplicate-key'
+  | 'invalid-id'
+  | 'invalid-reference'
+  | 'invalid-property'
+  | 'misplaced-metadata';
+
+export interface TaskPropertyIssue {
+  code: TaskPropertyIssueCode;
+  key?: TaskPropertyKey;
+  /** Absolute zero-based source line. */
+  line: number;
+  start?: number;
+  end?: number;
+  message: string;
+  reference?: string;
+}
+
 export interface Task {
   path: string; // path to the page in the vault
   line: number; // line number of the task in the page
@@ -31,11 +54,26 @@ export interface Task {
   footnoteReference?: string; // footnote reference like [^2]
   quoteNestingLevel?: number; // number of nested quote levels (e.g., 1 for "> ", 2 for "> > ")
   headingLevel?: number; // heading level (1-6) for heading tasks (1 for "# ", 2 for "## ", etc.)
+  parentHeading?: string; // nearest enclosing markdown heading text (hashes stripped) at parse time; undefined for org/code-comment tasks
   subtaskCount: number; // total number of subtasks (checkbox lines indented under this task)
   subtaskCompletedCount: number; // number of completed subtasks
+  /**
+   * Inclusive 0-based line span covering the checkbox children the parser
+   * counted. Undefined when the task has no counted children; optimistic
+   * ancestry must not invent a relationship without it.
+   */
+  subtaskSpan?: { start: number; end: number };
   _lastUpdateTime?: number; // timestamp of last task update by TODOseq (used for race condition prevention)
   isTableTask?: boolean; // true if task was parsed from a markdown table cell
+  sourceFormat?: 'markdown' | 'org' | 'code-comment'; // parser provenance; undefined means markdown for legacy snapshots
   tableCell?: { cellIndex: number }; // position info for table cell tasks
+  properties?: Partial<Record<TaskPropertyKey, string>>; // supported drawer values, raw authored form
+  id?: string; // exact case-sensitive task identifier from :ID:
+  blockedBy?: string[]; // BLOCKER references, order-preserved and deduped
+  archivedBlockers?: string[]; // non-blocking ARCHIVED_BLOCKER history
+  ordered?: boolean; // local ORDERED property, Org-compatible non-nil semantics
+  noblocking?: boolean; // local NOBLOCKING override, Org-compatible non-nil semantics
+  propertyIssues?: readonly TaskPropertyIssue[]; // bounded source diagnostics
 }
 
 export type KeywordGroup =

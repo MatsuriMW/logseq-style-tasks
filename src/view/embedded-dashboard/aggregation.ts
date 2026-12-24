@@ -1,7 +1,14 @@
+import type { App } from 'obsidian';
 import { Task, KeywordGroup } from '../../types/task';
 import { Search } from '../../search/search';
+import { SearchEvaluator } from '../../search/search-evaluator';
+import {
+  DependencyStatusProvider,
+  SearchError,
+} from '../../search/search-types';
 import { TodoTrackerSettings } from '../../settings/settings-types';
 import { KeywordManager } from '../../utils/keyword-manager';
+import { getTaskKey } from '../../utils/task-utils';
 import { PropertySearchEngine } from '../../services/property-search-engine';
 
 /**
@@ -18,7 +25,13 @@ import { PropertySearchEngine } from '../../services/property-search-engine';
  */
 
 export type DashboardGroupBy =
-  'priority' | 'state' | 'keyword' | 'tag' | 'scheduled' | 'deadline';
+  | 'priority'
+  | 'state'
+  | 'keyword'
+  | 'tag'
+  | 'scheduled'
+  | 'deadline'
+  | 'blocked';
 
 export type DashboardDisplay =
   'bar' | 'column' | 'donut' | 'tiles' | 'heatmap' | 'strip';
@@ -250,6 +263,7 @@ const DEFAULT_SORT: Record<DashboardGroupBy, DashboardSort> = {
   tag: 'count-desc',
   scheduled: 'fixed',
   deadline: 'fixed',
+  blocked: 'label',
 };
 
 const DEFAULT_MAX_GROUPS = 8;
@@ -283,6 +297,7 @@ export class DashboardAggregator {
   private settings: TodoTrackerSettings;
   private keywordManager: KeywordManager;
   private propertySearchEngine: PropertySearchEngine | null;
+  private dependencyStatus: DependencyStatusProvider | null;
   private version = 0;
   private cache: CacheEntry | null = null;
 
@@ -290,10 +305,13 @@ export class DashboardAggregator {
     settings: TodoTrackerSettings,
     keywordManager: KeywordManager,
     propertySearchEngine: PropertySearchEngine | null = null,
+    dependencyStatus: DependencyStatusProvider | null = null,
+    private app: App | null = null,
   ) {
     this.settings = settings;
     this.keywordManager = keywordManager;
     this.propertySearchEngine = propertySearchEngine;
+    this.dependencyStatus = dependencyStatus;
   }
 
   /** Invalidate the memo (version bump → next aggregate recomputes). */
@@ -356,21 +374,17 @@ export class DashboardAggregator {
     if (!searchQuery.trim()) {
       return tasks;
     }
-    const results = await Promise.all(
-      tasks.map(async (task) => {
-        const matches = await Search.evaluate(
-          searchQuery,
-          task,
-          false,
-          this.settings,
-          this.propertySearchEngine ?? undefined,
-        );
-        return { task, matches };
-      }),
+    // Bulk single-pass filter (parity with the per-row Search.evaluate
+    // deployment it replaces — see tests/search-bulk.test.ts).
+    return Search.filterTasks(
+      tasks,
+      searchQuery,
+      false,
+      this.settings,
+      this.propertySearchEngine ?? undefined,
+      this.dependencyStatus ?? undefined,
+      this.app ?? undefined,
     );
-    return results
-      .filter((result) => result.matches)
-      .map((result) => result.task);
   }
 
   /** Dispatch to the resolver for the group-by attribute. */
@@ -390,9 +404,38 @@ export class DashboardAggregator {
       case 'scheduled':
       case 'deadline':
         return this.resolveDateBucketGroups(groupBy, matched);
+      case 'blocked':
+        return this.resolveBlockedGroups(matched);
       default:
         return [];
     }
+  }
+
+  private resolveBlockedGroups(matched: Task[]): DashboardGroup[] {
+    if (!this.dependencyStatus) {
+      throw new SearchError(
+        "Blocked status isn't available yet. Wait for the vault scan to finish, then try again.",
+      );
+    }
+    const blockedKeys = this.dependencyStatus.getBlockedKeys();
+    let blocked = 0;
+    for (const task of matched) {
+      if (blockedKeys.has(getTaskKey(task))) blocked++;
+    }
+    return [
+      {
+        key: 'blocked:true',
+        label: 'Blocked',
+        filter: 'blocked:true',
+        count: blocked,
+      },
+      {
+        key: 'blocked:false',
+        label: 'Unblocked',
+        filter: 'blocked:false',
+        count: matched.length - blocked,
+      },
+    ];
   }
 
   private resolvePriorityGroups(matched: Task[]): DashboardGroup[] {
@@ -469,12 +512,26 @@ export class DashboardAggregator {
         counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
     }
-    return Array.from(counts.entries()).map(([name, count]) => ({
-      key: `tag:${name}`,
-      label: `#${name}`,
-      filter: `tag:${name}`,
-      count,
-    }));
+    const groups: DashboardGroup[] = Array.from(counts.entries()).map(
+      ([name, count]) => ({
+        key: `tag:${name}`,
+        label: `#${name}`,
+        filter: `tag:${name}`,
+        count,
+      }),
+    );
+    const untagged = matched.filter(
+      (task) => (task.tags?.length ?? 0) === 0,
+    ).length;
+    if (untagged > 0) {
+      groups.push({
+        key: 'tag:none',
+        label: 'No tags',
+        filter: 'tag:none',
+        count: untagged,
+      });
+    }
+    return groups;
   }
 
   /**
@@ -483,6 +540,13 @@ export class DashboardAggregator {
    * filters in order — first true wins. Later = has a date and none of the
    * three matched; its click filter is exactly LATER_FILTER(field). No date
    * = date is null with filter `<field>:none`.
+   *
+   * The window filters parse once per aggregation and every row evaluates
+   * synchronously (SearchEvaluator.evaluateSync), mirroring the bulk facade
+   * of Search.filterTasks: the date vocabulary can never await, and
+   * per-row Search.evaluate promise plumbing was a measurable share of the
+   * dashboard-aggregate node benchmark. Bucket counts are pinned by the
+   * scheduled/deadline tests above.
    */
   private async resolveDateBucketGroups(
     field: 'scheduled' | 'deadline',
@@ -491,33 +555,81 @@ export class DashboardAggregator {
     const windowFilters = WINDOW_BUCKET_FILTERS(field);
     const counts = [0, 0, 0, 0, 0];
 
-    await Promise.all(
-      matched.map(async (task) => {
-        const date =
-          field === 'scheduled' ? task.scheduledDate : task.deadlineDate;
-        if (!date) {
-          counts[4]++;
-          return;
+    // Batch-level await boundary, exactly like Search.filterTasks: engine
+    // results depend on the query, never the row, so they resolve once per
+    // window here. The window vocabulary holds no property nodes today, so
+    // this is preparation for vocabulary growth, not current IO.
+    const windowEvaluators: Array<(task: Task) => boolean> = [];
+    for (const filter of windowFilters) {
+      let evaluate: (task: Task) => boolean;
+      try {
+        const ast = Search.parse(filter);
+        const resolutions = SearchEvaluator.collectEngineResolutions(
+          ast,
+          false,
+        );
+        let engineFiles: Map<string, Set<string> | null> | undefined;
+        if (resolutions.length > 0 && this.propertySearchEngine) {
+          engineFiles = new Map();
+          for (const resolution of resolutions) {
+            engineFiles.set(
+              resolution.key,
+              await SearchEvaluator.resolveEngineFiles(
+                resolution.descriptor,
+                resolution.effectiveCaseSensitive,
+                this.propertySearchEngine,
+              ),
+            );
+          }
         }
-        const windowResults = await Promise.all(
-          windowFilters.map((filter) =>
-            Search.evaluate(
-              filter,
+        const batchContext = SearchEvaluator.buildBatchContext(
+          ast,
+          this.settings,
+        );
+        evaluate = (task: Task) => {
+          try {
+            return SearchEvaluator.evaluateSync(
+              ast,
               task,
               false,
               this.settings,
-              this.propertySearchEngine ?? undefined,
-            ),
-          ),
-        );
-        const idx = windowResults.findIndex(Boolean);
-        if (idx >= 0) {
-          counts[idx]++;
+              engineFiles,
+              batchContext,
+            );
+          } catch (error) {
+            // Per-row contract of Search.evaluate: a SearchError during
+            // evaluation reads as row false; other errors propagate.
+            if (error instanceof SearchError) return false;
+            throw error;
+          }
+        };
+      } catch (error) {
+        // Same legacy contract for a failing window parse: every row of a
+        // failed window counted as false (unreachable with the frozen
+        // constants; guarded so injection or vocabulary drift stays exact).
+        if (error instanceof SearchError) {
+          evaluate = () => false;
         } else {
-          counts[3]++; // Later: dated but outside all three windows
+          throw error;
         }
-      }),
-    );
+      }
+      windowEvaluators.push(evaluate);
+    }
+
+    for (const task of matched) {
+      const date =
+        field === 'scheduled' ? task.scheduledDate : task.deadlineDate;
+      if (!date) {
+        counts[4]++;
+        continue;
+      }
+      const idx = windowEvaluators.findIndex((evaluate) => evaluate(task));
+      if (idx >= 0) {
+        counts[idx]++;
+      } else {
+        counts[3]++; // Later: dated but outside all three windows
+      }
+    }
 
     const filters = [
       windowFilters[0],

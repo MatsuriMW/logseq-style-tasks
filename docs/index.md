@@ -20,10 +20,6 @@ outline: false
     </p>
   </div>
   <div class="ts-hero-media ts-media">
-    <!-- Dark/light pair, same as every screenshot on the docs pages: the
-         capture pipeline records the demo once per Obsidian base theme and the
-         `ts-img-dark` / `ts-img-light` CSS rules show one. The README keeps the
-         dark recording, because GitHub has no `html.dark` for these to key off. -->
     <img class="ts-hero-gif ts-img-dark" src="./assets/todoseq-task-entry.gif" alt="Click a TODO keyword in Obsidian to cycle its task state" />
     <img class="ts-hero-gif ts-img-light" src="./assets/todoseq-task-entry-light.gif" alt="Click a TODO keyword in Obsidian to cycle its task state" />
   </div>
@@ -39,7 +35,7 @@ outline: false
 </div>
 
 <div class="ts-card">
-<h3>Org-mode &amp; Logseq friendly</h3>
+<h3>Org-style dates, Logseq friendly</h3>
 <p>Existing Logseq lines work as-is. <code>SCHEDULED:</code> / <code>DEADLINE:</code> dates are supported. Dual-use a vault or migrate gradually.</p>
 </div>
 
@@ -63,9 +59,11 @@ DOING [#B] Review pull requests #coding
 DONE Submit expense report
 ```
 
-Click any task keyword (or press `Ctrl+Enter`) to cycle its state in both Edit and Reading views, right in your note.
+Click any task keyword to cycle its state in both Edit and Reading views, right in your note. To do it from the keyboard, run the **TODOseq: Toggle task state** command from the command palette. TODOseq binds no hotkey by default; you can add one in Obsidian's Hotkeys settings.
 
 ## Installation
+
+TODOseq requires Obsidian 1.16 or later.
 
 ### From Obsidian Community Plugins
 
@@ -106,6 +104,7 @@ Once enabled, the Task List opens in the right sidebar. You can always reopen it
 <li><a href="reader.html">Reader View</a><p>Task styling and interaction in Reading mode</p></li>
 <li><a href="embedded-task-lists.html">Embedded Task Lists</a><p>Render live task lists inside notes</p></li>
 <li><a href="moving-tasks.html">Moving Tasks</a><p>Move tasks between notes and dates</p></li>
+<li><a href="task-ids.html">Task IDs &amp; Anchors</a><p>Optional identities for links, embeds and blockers</p></li>
 <li><a href="command-palette.html">Command Palette</a><p>Commands for common actions</p></li>
 </ul>
 </div>

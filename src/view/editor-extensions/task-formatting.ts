@@ -10,7 +10,10 @@ import { RangeSetBuilder } from '@codemirror/state';
 import { TodoTrackerSettings } from '../../settings/settings-types';
 import { TaskParser } from '../../parser/task-parser';
 import { getPriorityLevelName } from '../../utils/task-format';
-import { setTooltip } from 'obsidian';
+import { editorInfoField, setIcon, setTooltip } from 'obsidian';
+import type { DependencyIssue } from '../../types/task-dependency';
+import type { TaskDependencyManager } from '../../services/task-dependency-manager';
+import { getIssueKindLabel } from '../components/task-issues';
 import {
   CODE_BLOCK_REGEX,
   COMMENT_BLOCK_REGEX,
@@ -37,7 +40,13 @@ import {
   isTableRow,
   isSeparatorCell,
   getCellTaskLine,
+  getOwnedDateLineType,
+  parseDescriptionLineInfo,
 } from '../../utils/task-line-utils';
+import {
+  isDrawerEndLine,
+  splitTrailingBlockAnchor,
+} from '../../utils/block-anchor';
 
 /**
  * Cached regex for priority tokens with global flag.
@@ -95,6 +104,78 @@ export class PriorityWidget extends WidgetType {
   }
 }
 
+export class DependencyIssueWidget extends WidgetType {
+  constructor(
+    readonly issues: readonly DependencyIssue[],
+    readonly taskKey: string,
+  ) {
+    super();
+  }
+
+  eq(other: DependencyIssueWidget): boolean {
+    return (
+      this.taskKey === other.taskKey &&
+      this.issues.map((issue) => issue.fingerprint).join('|') ===
+        other.issues.map((issue) => issue.fingerprint).join('|')
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const firstIssue = this.issues[0];
+    const first = firstIssue?.message ?? 'Dependency problem';
+    const label =
+      this.issues.length > 1
+        ? `${first} (+${this.issues.length - 1} more)`
+        : first;
+    const el = createSpan({
+      cls: 'todoseq-dependency-issue-icon todoseq-editor-issue-badge',
+      attr: {
+        'data-task-key': this.taskKey,
+        'aria-label': `${getIssueKindLabel(firstIssue ?? {})}: ${label}`,
+        role: 'img',
+      },
+    });
+    setIcon(el, 'alert-triangle');
+    setTooltip(el, label);
+    return el;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+export class BlockedLockWidget extends WidgetType {
+  constructor(
+    readonly label: string,
+    readonly taskKey: string,
+  ) {
+    super();
+  }
+
+  eq(other: BlockedLockWidget): boolean {
+    return this.taskKey === other.taskKey && this.label === other.label;
+  }
+
+  toDOM(): HTMLElement {
+    const el = createSpan({
+      cls: 'todoseq-task-blocked-icon todoseq-editor-blocked-badge',
+      attr: {
+        'data-task-key': this.taskKey,
+        'aria-label': this.label,
+        role: 'img',
+      },
+    });
+    setIcon(el, 'lock');
+    setTooltip(el, this.label);
+    return el;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
 export class TaskKeywordDecorator {
   private decorations: DecorationSet;
   private parser: TaskParser;
@@ -114,6 +195,10 @@ export class TaskKeywordDecorator {
   // Track task lines to detect SCHEDULED/DEADLINE lines that follow them
   private previousTaskLine: number | null = null;
   private previousTaskIndent = '';
+  /** Task prefix used for date-line ownership (whitespace plus quote depth). */
+  private previousTaskDateIndent = '';
+  /** True between a task's `:PROPERTIES:` line and its `:END:` line. */
+  private inPropertiesDrawer = false;
 
   // Proximity buffer for cursor detection (in characters)
   // Set to 0 for exact token overlap detection (no buffer)
@@ -127,10 +212,46 @@ export class TaskKeywordDecorator {
     private view: EditorView,
     settings: TodoTrackerSettings,
     parser: TaskParser,
+    private getDependencyManager: () => TaskDependencyManager | null = () =>
+      null,
   ) {
     this.settings = settings;
     this.parser = parser;
     this.decorations = this.createDecorations();
+  }
+
+  private getEditorPath(): string | null {
+    try {
+      const info = this.view.state.field?.(editorInfoField, false);
+      return info?.file?.path ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Source diagnostics for this file, grouped by zero-based line. Ordinary
+   * blocked state is deliberately excluded: it is not an error.
+   */
+  private getIssuesByLine(): Map<number, DependencyIssue[]> {
+    const result = new Map<number, DependencyIssue[]>();
+    const manager = this.getDependencyManager();
+    if (!manager) return result;
+
+    const path = this.getEditorPath();
+    if (!path) return result;
+
+    const prefix = `${path}:`;
+    for (const issue of manager.getIssues()) {
+      if (!issue.sourceKey?.startsWith(prefix)) continue;
+      const line = issue.sourceKey.slice(prefix.length);
+      if (!/^\d+$/.test(line)) continue;
+      const key = Number(line);
+      const list = result.get(key) ?? [];
+      list.push(issue);
+      result.set(key, list);
+    }
+    return result;
   }
 
   /**
@@ -191,6 +312,9 @@ export class TaskKeywordDecorator {
   private createDecorations(): DecorationSet {
     const builder = new RangeSetBuilder<Decoration>();
     const doc = this.view.state.doc;
+    const issuesByLine = this.getIssuesByLine();
+    const path = this.getEditorPath();
+    const manager = this.getDependencyManager();
 
     try {
       // Reset state tracking
@@ -204,6 +328,8 @@ export class TaskKeywordDecorator {
       this.inFootnote = false;
       this.previousTaskLine = null;
       this.previousTaskIndent = '';
+      this.previousTaskDateIndent = '';
+      this.inPropertiesDrawer = false;
 
       // Iterate through all lines in the document
       for (let lineNumber = 1; lineNumber <= doc.lines; lineNumber++) {
@@ -398,6 +524,11 @@ export class TaskKeywordDecorator {
             0,
             lineText.length - lineText.trimStart().length,
           );
+          this.previousTaskDateIndent =
+            lineText.match(/^[ \t]*(?:>[ \t]*)+/)?.[0] ??
+            lineText.match(/^[ \t]*/)?.[0] ??
+            '';
+          this.inPropertiesDrawer = false;
 
           // For code blocks with language comment support, we need to find the actual keyword position
           // considering comment prefixes
@@ -432,6 +563,44 @@ export class TaskKeywordDecorator {
 
           const startPos = line.from + keywordStart;
           const endPos = line.from + keywordEnd;
+
+          // A status glyph belongs to the keyword, so it is drawn immediately
+          // before the keyword mark. A point decoration must also be added
+          // before a mark that starts at the same offset, or RangeSetBuilder
+          // rejects the range as unsorted; that is why this sits here rather
+          // than at the end of the line (which would also land after a drawer).
+          const sourceLine = lineNumber - 1;
+          const lineIssues = issuesByLine.get(sourceLine);
+          const taskKey = path ? `${path}:${sourceLine}` : null;
+          if (lineIssues?.length) {
+            builder.add(
+              startPos,
+              startPos,
+              Decoration.widget({
+                widget: new DependencyIssueWidget(
+                  lineIssues,
+                  lineIssues[0].sourceKey ?? `line:${lineNumber}`,
+                ),
+                side: -1,
+              }),
+            );
+          } else if (manager && taskKey && manager.isBlocked(taskKey)) {
+            const details = manager
+              .getBlockingReasons(taskKey)
+              .map((reason) => reason.message)
+              .join(' ');
+            builder.add(
+              startPos,
+              startPos,
+              Decoration.widget({
+                widget: new BlockedLockWidget(
+                  details || 'Blocked by an incomplete dependency',
+                  taskKey,
+                ),
+                side: -1,
+              }),
+            );
+          }
 
           // All keywords use the same styling - no group-based CSS classes
           let cssClasses = 'todoseq-keyword-formatted';
@@ -702,6 +871,59 @@ export class TaskKeywordDecorator {
   }
 
   /**
+   * End offset for a metadata line's TODOseq span. A trailing Obsidian block
+   * anchor is excluded so Obsidian's native `.cm-blockid` styling applies to
+   * `^anchor` alone instead of the whole-line metadata class.
+   */
+  private metadataLineEnd(
+    line: { from: number; to: number },
+    lineText: string,
+  ): number {
+    const { text } = splitTrailingBlockAnchor(lineText);
+    return Math.min(line.to, line.from + text.length);
+  }
+
+  /**
+   * Style one line of a properties drawer as quiet metadata. Entry lines also
+   * get a faint key mark; the `:PROPERTIES:` / `:END:` boundaries do not.
+   */
+  private decoratePropertiesLine(
+    line: { from: number; to: number },
+    lineText: string,
+    builder: RangeSetBuilder<Decoration>,
+    entry: boolean,
+  ): void {
+    builder.add(
+      line.from,
+      this.metadataLineEnd(line, lineText),
+      Decoration.mark({
+        class: 'todoseq-properties-line',
+        attributes: {
+          'data-properties-line': entry ? 'entry' : 'boundary',
+          'aria-label': 'task properties',
+          role: 'note',
+        },
+      }),
+    );
+    if (!entry) return;
+
+    const content = lineText.trimStart();
+    const quote = /^(?:>\s*)+/.exec(content);
+    const contentStart =
+      line.from +
+      (lineText.length - content.length) +
+      (quote ? quote[0].length : 0);
+    const propertyText = quote ? content.slice(quote[0].length) : content;
+    const keyEnd = propertyText.indexOf(':', 1);
+    if (!propertyText.startsWith(':') || keyEnd < 0) return;
+    builder.add(
+      contentStart,
+      contentStart + keyEnd + 1,
+      Decoration.mark({ class: 'todoseq-properties-key' }),
+    );
+  }
+
+  /**
    * Check if a line contains SCHEDULED:, DEADLINE:, CLOSED:, or STARTED: and apply appropriate decorations
    * if it follows a task line at the same indent level
    */
@@ -719,45 +941,61 @@ export class TaskKeywordDecorator {
     // Check if this line is immediately after the task line (with possible empty lines in between)
     const linesSinceTask = lineNumber - this.previousTaskLine;
 
-    // Only consider lines that are close to the task line (within 5 lines)
-    if (linesSinceTask > 5) {
+    // Only consider lines that are close to the task line. Drawers can add
+    // several metadata lines, so keep the window bounded but large enough.
+    if (linesSinceTask > 60) {
       // Too far from task line, reset tracking
       this.previousTaskLine = null;
       this.previousTaskIndent = '';
+      this.previousTaskDateIndent = '';
+      this.inPropertiesDrawer = false;
       return;
     }
 
-    // Check if this line contains SCHEDULED:, DEADLINE:, CLOSED:, STARTED:, or DESCRIPTION:
+    // Check if this line belongs to a bounded `:PROPERTIES:` drawer under the
+    // task. The drawer stays within the task's metadata span, a blank line
+    // inside it does not end tracking, and a naked `:KEY:` line outside it
+    // stays prose — matching the parser. Empty task indents (top-level tasks)
+    // are valid owners.
     const trimmedLine = lineText.trim();
-    let dateLineType: 'scheduled' | 'deadline' | 'closed' | 'started' | null =
-      null;
-    let isDescriptionLine = false;
+    const lineIndent = lineText.substring(
+      0,
+      lineText.length - trimmedLine.length,
+    );
+    const indentMatches =
+      lineIndent === this.previousTaskIndent ||
+      lineIndent.startsWith(this.previousTaskIndent);
 
-    // Handle callout blocks (lines starting with >)
-    if (lineText.startsWith('>')) {
-      const contentAfterArrow = trimmedLine.substring(1).trim();
-      if (contentAfterArrow.startsWith('SCHEDULED:')) {
-        dateLineType = 'scheduled';
-      } else if (contentAfterArrow.startsWith('DEADLINE:')) {
-        dateLineType = 'deadline';
-      } else if (contentAfterArrow.startsWith('CLOSED:')) {
-        dateLineType = 'closed';
-      } else if (contentAfterArrow.startsWith('STARTED:')) {
-        dateLineType = 'started';
-      } else if (contentAfterArrow.startsWith('DESCRIPTION:')) {
-        isDescriptionLine = true;
-      }
-    } else if (trimmedLine.startsWith('SCHEDULED:')) {
-      dateLineType = 'scheduled';
-    } else if (trimmedLine.startsWith('DEADLINE:')) {
-      dateLineType = 'deadline';
-    } else if (trimmedLine.startsWith('CLOSED:')) {
-      dateLineType = 'closed';
-    } else if (trimmedLine.startsWith('STARTED:')) {
-      dateLineType = 'started';
-    } else if (trimmedLine.startsWith('DESCRIPTION:')) {
-      isDescriptionLine = true;
+    const quoteStripped = trimmedLine.replace(/^(?:>\s*)+/, '');
+    if (quoteStripped === ':PROPERTIES:' && indentMatches) {
+      this.inPropertiesDrawer = true;
+      this.decoratePropertiesLine(line, lineText, builder, false);
+      return;
     }
+
+    if (this.inPropertiesDrawer) {
+      if (!trimmedLine) {
+        return;
+      }
+      if (isDrawerEndLine(quoteStripped, 'markdown') && indentMatches) {
+        this.inPropertiesDrawer = false;
+        this.decoratePropertiesLine(line, lineText, builder, false);
+        return;
+      }
+      if (indentMatches && /^:[^:\s]+:/.test(quoteStripped)) {
+        this.decoratePropertiesLine(line, lineText, builder, true);
+        return;
+      }
+      // Unclosed drawer: stop styling it and let the line follow normal rules.
+      this.inPropertiesDrawer = false;
+    }
+
+    const dateLineType = getOwnedDateLineType(
+      lineText,
+      this.previousTaskDateIndent,
+    );
+    const isDescriptionLine =
+      dateLineType === null && parseDescriptionLineInfo(lineText) !== null;
 
     // If this is a date line, check if it matches the indent level of the previous task
     if (dateLineType !== null) {
@@ -773,7 +1011,7 @@ export class TaskKeywordDecorator {
       ) {
         // Apply full-line decoration
         const lineStartPos = line.from;
-        const lineEndPos = line.to;
+        const lineEndPos = this.metadataLineEnd(line, lineText);
 
         // Determine CSS classes based on line type
         const lineClass =
@@ -851,7 +1089,7 @@ export class TaskKeywordDecorator {
       ) {
         // Apply full-line decoration for DESCRIPTION: line
         const lineStartPos = line.from;
-        const lineEndPos = line.to;
+        const lineEndPos = this.metadataLineEnd(line, lineText);
 
         builder.add(
           lineStartPos,
@@ -892,6 +1130,8 @@ export class TaskKeywordDecorator {
       // Non-empty line that's not a date line, reset tracking
       this.previousTaskLine = null;
       this.previousTaskIndent = '';
+      this.previousTaskDateIndent = '';
+      this.inPropertiesDrawer = false;
     }
   }
 
@@ -1061,493 +1301,548 @@ export class TaskKeywordDecorator {
   }
 }
 
+export class TaskKeywordPluginView {
+  decorations: DecorationSet = Decoration.none;
+  private settings: TodoTrackerSettings;
+  private getParser: () => TaskParser | null;
+  private getDependencyManager: () => TaskDependencyManager | null;
+  private settingsDetector: SettingsChangeDetector;
+  private wasLivePreviewMode: boolean | null = null;
+  private tableCellStylingTimer: number | null = null;
+  private tableCellStylingLateTimer: number | null = null;
+
+  constructor(
+    view: EditorView,
+    settings: TodoTrackerSettings,
+    getParser: () => TaskParser | null,
+    getDependencyManager: () => TaskDependencyManager | null = () => null,
+  ) {
+    this.settings = settings;
+    this.getParser = getParser;
+    this.getDependencyManager = getDependencyManager;
+    this.settingsDetector = createSettingsChangeDetector(settings);
+    // Initialize the mode state
+    this.wasLivePreviewMode = this.isLivePreviewMode(view);
+    this.updateDecorations(view);
+
+    // Style table cells on initial load — the DOM isn't ready yet during
+    // construction so defer to allow Obsidian to render the table.
+    window.setTimeout(() => this.styleTableTaskCells(view), 100);
+  }
+
+  /**
+   * Check if the editor is in Live Preview mode
+   */
+  private isLivePreviewMode(view: EditorView): boolean {
+    return (
+      view.dom.parentElement?.classList.contains('is-live-preview') ?? false
+    );
+  }
+
+  /**
+   * Check if the editor mode has changed (Source <-> Live Preview)
+   */
+  private hasModeChanged(view: EditorView): boolean {
+    const currentMode = this.isLivePreviewMode(view);
+    if (this.wasLivePreviewMode !== currentMode) {
+      this.wasLivePreviewMode = currentMode;
+      return true;
+    }
+    return false;
+  }
+
+  private updateDecorations(view: EditorView): void {
+    if (!this.settings.formatTaskKeywords) {
+      // When formatting is disabled, return empty decorations
+      this.decorations = Decoration.none;
+    } else {
+      const parser = this.getParser();
+      if (!parser) {
+        // If parser is not available, return empty decorations
+        this.decorations = Decoration.none;
+        return;
+      }
+      const decorator = new TaskKeywordDecorator(
+        view,
+        this.settings,
+        parser,
+        this.getDependencyManager,
+      );
+      this.decorations = decorator.getDecorations();
+    }
+  }
+
+  update(update: ViewUpdate) {
+    // Always check if formatting is enabled/disabled
+    if (!this.settings.formatTaskKeywords) {
+      this.decorations = Decoration.none;
+      return;
+    }
+
+    // Recreate decorations when document changes, viewport changes, settings have changed,
+    // selection changes (for cursor proximity detection of priority pills),
+    // or when switching between Source mode and Live Preview mode
+    if (
+      update.docChanged ||
+      update.viewportChanged ||
+      update.selectionSet ||
+      this.settingsDetector.hasChanged(this.settings) ||
+      this.hasModeChanged(update.view)
+    ) {
+      this.updateDecorations(update.view);
+      this.settingsDetector.markCurrent(this.settings);
+    }
+
+    // Style table cells in Live Preview after decorations are applied.
+    // Use setTimeout to let Obsidian finish re-rendering the table DOM first.
+    // Trigger on doc/selection changes — Obsidian re-renders tables on cursor
+    // movement between cells, which destroys previously styled spans.
+    // NOT on viewportChanged (scroll) — that would re-style on every scroll tick.
+    if (update.docChanged || update.selectionSet) {
+      this.scheduleTableTaskCellStyling(update.view);
+    }
+  }
+
+  private tableHasTablesCache: { doc: unknown; hasTables: boolean } | null =
+    null;
+
+  private scheduleTableTaskCellStyling(view: EditorView): void {
+    const doc = view.state.doc;
+
+    // Check cache first
+    if (this.tableHasTablesCache && this.tableHasTablesCache.doc === doc) {
+      if (!this.tableHasTablesCache.hasTables) return;
+    } else {
+      // Build cache - check if document contains any tables
+      let hasTable = false;
+      for (let i = 1; i <= doc.lines && !hasTable; i++) {
+        if (isTableRow(doc.line(i).text)) {
+          hasTable = true;
+        }
+      }
+      this.tableHasTablesCache = { doc, hasTables: hasTable };
+      if (!hasTable) return;
+    }
+
+    if (this.tableCellStylingTimer !== null) {
+      window.clearTimeout(this.tableCellStylingTimer);
+    }
+    if (this.tableCellStylingLateTimer !== null) {
+      window.clearTimeout(this.tableCellStylingLateTimer);
+    }
+    // Fire twice: early (50ms) catches initial render, late (200ms) catches
+    // Obsidian's async re-render that destroys previously styled spans.
+    this.tableCellStylingTimer = window.setTimeout(() => {
+      this.tableCellStylingTimer = null;
+      this.styleTableTaskCells(view);
+    }, TABLE_CELL_STYLE_DEBOUNCE_DELAY);
+    this.tableCellStylingLateTimer = window.setTimeout(() => {
+      this.tableCellStylingLateTimer = null;
+      this.styleTableTaskCells(view);
+    }, 200);
+  }
+
+  /**
+   * Style table cells containing task keywords in the editor's rendered table view.
+   * Obsidian renders tables as separate DOM trees in Live Preview, so CodeMirror
+   * decorations don't reach them. This method walks the rendered table DOM and
+   * wraps keywords in styled spans.
+   */
+  private styleTableTaskCells(view: EditorView): void {
+    const parser = this.getParser();
+    if (!parser) return;
+
+    // Search the entire markdown view, not just .cm-editor
+    // In Live Preview, rendered tables live outside the CodeMirror DOM
+    const mdView = view.dom.closest('.markdown-source-view');
+    if (!mdView) return;
+
+    // Quick check - skip if no table cells exist
+    const tableCells = mdView.querySelectorAll('.table-cell-wrapper');
+    if (tableCells.length === 0) return;
+
+    tableCells.forEach((cell) => {
+      if (!(cell instanceof HTMLElement)) return;
+
+      const text = cell.textContent || '';
+      if (!text.trim()) return;
+
+      // Style task keyword (skip if already styled)
+      if (!cell.querySelector('.todoseq-keyword-formatted')) {
+        // Check first <br>-split part for task keyword
+        const firstPart = getCellTaskLine(text);
+        if (parser.testRegex.test(firstPart)) {
+          const match = parser.testRegex.exec(firstPart);
+          if (match && match[4]) {
+            const keyword = match[4];
+            const isCompleted = KeywordManager.isCompletedKeyword(
+              keyword,
+              this.settings,
+            );
+            const isArchived = KeywordManager.isArchivedKeyword(
+              keyword,
+              this.settings,
+            );
+
+            let cssClasses = 'todoseq-keyword-formatted';
+            if (isCompleted) cssClasses += ' todoseq-completed-keyword';
+            if (isArchived) cssClasses += ' todoseq-archived-keyword';
+
+            const keywordStart =
+              (match[1]?.length || 0) +
+              (match[2]?.length || 0) +
+              (match[3]?.length || 0);
+            this.wrapKeywordInNode(cell, keyword, keywordStart, cssClasses);
+
+            // Style completed/archived task text after keyword
+            if (isCompleted || isArchived) {
+              const kwSpan = cell.querySelector('.todoseq-keyword-formatted');
+              if (kwSpan && kwSpan.nextSibling) {
+                const completedContainer = createSpan({
+                  cls: isCompleted
+                    ? 'todoseq-completed-task-text'
+                    : 'todoseq-archived-task-text',
+                });
+                const remaining: ChildNode[] = [];
+                let cur: ChildNode | null = kwSpan.nextSibling;
+                while (cur !== null) {
+                  remaining.push(cur);
+                  cur = cur.nextSibling;
+                }
+                remaining.forEach((n) => completedContainer.appendChild(n));
+                kwSpan.parentNode?.insertBefore(
+                  completedContainer,
+                  kwSpan.nextSibling,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      // Style date keywords (SCHEDULED:, DEADLINE:, CLOSED:, STARTED:) — independent of task keyword
+      if (
+        !cell.querySelector(
+          '.todoseq-scheduled-line, .todoseq-deadline-line, .todoseq-closed-line, .todoseq-started-line',
+        )
+      ) {
+        if (
+          text.includes('SCHEDULED:') ||
+          text.includes('DEADLINE:') ||
+          text.includes('CLOSED:') ||
+          text.includes('STARTED:')
+        ) {
+          this.wrapDateKeywordsInNode(cell);
+        }
+      }
+
+      // Style priority tokens ([#A], [#B], [#C])
+      if (!cell.querySelector('[data-priority]')) {
+        this.wrapPriorityTokensInNode(cell);
+      }
+
+      // Style DESCRIPTION: keyword inside table cells
+      if (
+        !cell.querySelector('.todoseq-task-description') &&
+        text.includes('DESCRIPTION:')
+      ) {
+        this.wrapDescriptionInNode(cell);
+      }
+    });
+  }
+
+  /**
+   * Walk text nodes and wrap the keyword in a styled span.
+   */
+  private wrapKeywordInNode(
+    container: HTMLElement,
+    keyword: string,
+    keywordStart: number,
+    cssClasses: string,
+  ): void {
+    let offset = 0;
+    const walker = window.activeDocument.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+    );
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const text = node.textContent || '';
+      const idx = keywordStart - offset;
+      if (idx >= 0 && idx < text.length) {
+        const kwEnd = idx + keyword.length;
+        // Bail out if keyword spans across multiple text nodes
+        // (Obsidian may split/merge nodes, making raw offsets unreliable)
+        if (kwEnd > text.length) break;
+        const before = text.substring(0, idx);
+        const after = text.substring(kwEnd);
+        const span = createSpan({
+          cls: cssClasses,
+          text: keyword,
+          attr: { 'data-task-keyword': keyword },
+        });
+        const parent = node.parentNode;
+        if (parent) {
+          if (before)
+            parent.insertBefore(
+              window.activeDocument.createTextNode(before),
+              node,
+            );
+          parent.insertBefore(span, node);
+          if (after)
+            parent.insertBefore(
+              window.activeDocument.createTextNode(after),
+              node,
+            );
+          parent.removeChild(node);
+        }
+        break;
+      }
+      offset += text.length;
+    }
+  }
+
+  /**
+   * Split text into the styled body and a trailing ` ^anchor` suffix.
+   */
+  private splitTrailingAnchor(text: string): {
+    body: string;
+    suffix: string;
+  } {
+    const { text: body } = splitTrailingBlockAnchor(text);
+    return body === text
+      ? { body: text, suffix: '' }
+      : { body, suffix: text.slice(body.length) };
+  }
+
+  /**
+   * Move a trailing block anchor at the end of a span's last text node out
+   * of the span; returns the removed suffix.
+   */
+  private detachTrailingAnchorText(span: HTMLElement): string {
+    const last = span.lastChild;
+    if (!last || last.nodeType !== Node.TEXT_NODE) return '';
+    const text = last.textContent ?? '';
+    const { body, suffix } = this.splitTrailingAnchor(text);
+    if (!suffix) return '';
+    (last as Text).textContent = body;
+    return suffix;
+  }
+
+  /**
+   * Wrap date lines in table cells to match reader view structure.
+   * Creates: <span class="todoseq-{type}-line"><span class="todoseq-{type}-keyword">KEYWORD:</span> date text</span>
+   * The outer span styles the entire line (muted, smaller font).
+   */
+  private wrapDateKeywordsInNode(container: HTMLElement): void {
+    const dateKeywords = [
+      { keyword: 'SCHEDULED:', type: 'scheduled' },
+      { keyword: 'DEADLINE:', type: 'deadline' },
+      { keyword: 'CLOSED:', type: 'closed' },
+      { keyword: 'STARTED:', type: 'started' },
+    ];
+
+    for (const { keyword, type } of dateKeywords) {
+      const walker = window.activeDocument.createTreeWalker(
+        container,
+        NodeFilter.SHOW_TEXT,
+      );
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        const text = node.textContent || '';
+        const idx = text.indexOf(keyword);
+        if (idx === -1) continue;
+
+        const parent = node.parentNode;
+        if (!parent) continue;
+
+        // Build the date line span (outer wrapper — gets muted styling)
+        const lineSpan = createSpan({
+          cls: `todoseq-${type}-line`,
+          attr: { 'data-date-line-type': type },
+        });
+
+        // Before keyword text
+        const beforeText = text.substring(0, idx);
+        if (beforeText) {
+          lineSpan.appendChild(
+            window.activeDocument.createTextNode(beforeText),
+          );
+        }
+
+        // Keyword sub-span (gets keyword-specific styling)
+        lineSpan.createSpan({
+          cls: `todoseq-${type}-keyword`,
+          text: keyword,
+          attr: { 'data-date-keyword': keyword },
+        });
+
+        // After keyword text in same text node
+        const afterText = text.substring(idx + keyword.length);
+        if (afterText) {
+          lineSpan.appendChild(window.activeDocument.createTextNode(afterText));
+        }
+
+        // Collect following text nodes until we hit a <br> or non-text node
+        // These are the date value nodes (e.g., "<2026-07-11>")
+        let nextSibling: ChildNode | null = node.nextSibling;
+        while (nextSibling) {
+          const next = nextSibling.nextSibling;
+          if (nextSibling.nodeName === 'BR') break;
+          if (nextSibling.nodeType === Node.TEXT_NODE) {
+            lineSpan.appendChild(nextSibling);
+          } else {
+            break;
+          }
+          nextSibling = next;
+        }
+
+        const anchorSuffix = this.detachTrailingAnchorText(lineSpan);
+
+        // Replace the original keyword text node with the assembled line span
+        parent.replaceChild(lineSpan, node);
+        if (anchorSuffix) {
+          parent.insertBefore(
+            window.activeDocument.createTextNode(anchorSuffix),
+            lineSpan.nextSibling,
+          );
+        }
+        break; // restart walker for next keyword since DOM changed
+      }
+    }
+  }
+
+  /**
+   * Style priority tokens in table cells.
+   * Obsidian renders [#A] as [ <a class="tag" href="#A">#A</a> ].
+   * We strip the brackets and wrap the <a> in a pill-styled span.
+   */
+  private wrapPriorityTokensInNode(container: HTMLElement): void {
+    const tagLinks = container.querySelectorAll('a.tag[href^="#"]');
+    tagLinks.forEach((link) => {
+      const href = link.getAttribute('href') || '';
+      const letter = href.substring(1).toUpperCase();
+      if (letter !== 'A' && letter !== 'B' && letter !== 'C') return;
+      if (link.closest('.todoseq-edit-priority-raw')) return;
+
+      // Strip opening bracket from previous text node
+      const prev = link.previousSibling;
+      if (prev && prev.nodeType === Node.TEXT_NODE) {
+        const t = prev.textContent || '';
+        const m = t.match(/\[\s*$/);
+        if (m) prev.textContent = t.substring(0, t.length - m[0].length);
+      }
+
+      // Strip closing bracket from next text node
+      const next = link.nextSibling;
+      if (next && next.nodeType === Node.TEXT_NODE) {
+        const t = next.textContent || '';
+        const m = t.match(/^\s*\]/);
+        if (m) next.textContent = t.substring(m[0].length);
+      }
+
+      // Strip the # from the link text and remove Obsidian tag styling
+      link.textContent = letter;
+      link.classList.remove('tag');
+      link.removeAttribute('href');
+      link.removeAttribute('target');
+      link.removeAttribute('rel');
+
+      // Replace the <a> with plain text in the pill span
+      const priorityClass =
+        letter === 'A'
+          ? 'priority-high'
+          : letter === 'B'
+            ? 'priority-med'
+            : 'priority-low';
+      const span = createSpan({
+        cls: `todoseq-edit-priority-pill todoseq-priority-badge ${priorityClass}`,
+        text: letter,
+        attr: {
+          'data-priority': letter,
+          'aria-label': `Priority ${letter}`,
+        },
+      });
+      link.parentNode?.replaceChild(span, link);
+    });
+  }
+
+  /**
+   * Wrap DESCRIPTION: keyword in a table cell with styled spans.
+   */
+  private wrapDescriptionInNode(container: HTMLElement): void {
+    const walker = window.activeDocument.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+    );
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const text = node.textContent || '';
+      const idx = text.indexOf('DESCRIPTION:');
+      if (idx === -1) continue;
+
+      const parent = node.parentNode;
+      if (!parent) continue;
+
+      const beforeText = text.substring(0, idx);
+      const afterText = text.substring(idx + 'DESCRIPTION:'.length);
+
+      // Create description container
+      const descContainer = createSpan({
+        cls: 'todoseq-task-description',
+        attr: {
+          'data-description-line': 'true',
+          role: 'note',
+        },
+      });
+
+      // Add text before DESCRIPTION:
+      if (beforeText) {
+        parent.insertBefore(
+          window.activeDocument.createTextNode(beforeText),
+          node,
+        );
+      }
+
+      // Add the keyword
+      descContainer.createSpan({
+        cls: 'todoseq-description-keyword',
+        text: 'DESCRIPTION:',
+      });
+
+      // Keep a trailing block anchor outside the description span so it
+      // keeps Obsidian's native anchor styling.
+      const { body: afterBody, suffix: anchorSuffix } =
+        this.splitTrailingAnchor(afterText);
+      if (afterBody) {
+        descContainer.appendChild(
+          window.activeDocument.createTextNode(afterBody),
+        );
+      }
+
+      parent.insertBefore(descContainer, node);
+      parent.removeChild(node);
+      if (anchorSuffix) {
+        parent.insertBefore(
+          window.activeDocument.createTextNode(anchorSuffix),
+          descContainer.nextSibling,
+        );
+      }
+      break;
+    }
+  }
+}
+
 // ViewPlugin for CodeMirror 6
 export const taskKeywordPlugin = (
   settings: TodoTrackerSettings,
   getParser: () => TaskParser | null,
+  getDependencyManager: () => TaskDependencyManager | null = () => null,
 ) => {
   return ViewPlugin.fromClass(
-    class {
-      decorations: DecorationSet;
-      private settings: TodoTrackerSettings;
-      private getParser: () => TaskParser | null;
-      private settingsDetector: SettingsChangeDetector;
-      private wasLivePreviewMode: boolean | null = null;
-      private tableCellStylingTimer: number | null = null;
-      private tableCellStylingLateTimer: number | null = null;
-
+    class extends TaskKeywordPluginView {
       constructor(view: EditorView) {
-        this.settings = settings;
-        this.getParser = getParser;
-        this.settingsDetector = createSettingsChangeDetector(settings);
-        // Initialize the mode state
-        this.wasLivePreviewMode = this.isLivePreviewMode(view);
-        this.updateDecorations(view);
-
-        // Style table cells on initial load — the DOM isn't ready yet during
-        // construction so defer to allow Obsidian to render the table.
-        window.setTimeout(() => this.styleTableTaskCells(view), 100);
-      }
-
-      /**
-       * Check if the editor is in Live Preview mode
-       */
-      private isLivePreviewMode(view: EditorView): boolean {
-        return (
-          view.dom.parentElement?.classList.contains('is-live-preview') ?? false
-        );
-      }
-
-      /**
-       * Check if the editor mode has changed (Source <-> Live Preview)
-       */
-      private hasModeChanged(view: EditorView): boolean {
-        const currentMode = this.isLivePreviewMode(view);
-        if (this.wasLivePreviewMode !== currentMode) {
-          this.wasLivePreviewMode = currentMode;
-          return true;
-        }
-        return false;
-      }
-
-      private updateDecorations(view: EditorView): void {
-        if (!this.settings.formatTaskKeywords) {
-          // When formatting is disabled, return empty decorations
-          this.decorations = Decoration.none;
-        } else {
-          const parser = this.getParser();
-          if (!parser) {
-            // If parser is not available, return empty decorations
-            this.decorations = Decoration.none;
-            return;
-          }
-          const decorator = new TaskKeywordDecorator(
-            view,
-            this.settings,
-            parser,
-          );
-          this.decorations = decorator.getDecorations();
-        }
-      }
-
-      update(update: ViewUpdate) {
-        // Always check if formatting is enabled/disabled
-        if (!this.settings.formatTaskKeywords) {
-          this.decorations = Decoration.none;
-          return;
-        }
-
-        // Recreate decorations when document changes, viewport changes, settings have changed,
-        // selection changes (for cursor proximity detection of priority pills),
-        // or when switching between Source mode and Live Preview mode
-        if (
-          update.docChanged ||
-          update.viewportChanged ||
-          update.selectionSet ||
-          this.settingsDetector.hasChanged(this.settings) ||
-          this.hasModeChanged(update.view)
-        ) {
-          this.updateDecorations(update.view);
-          this.settingsDetector.markCurrent(this.settings);
-        }
-
-        // Style table cells in Live Preview after decorations are applied.
-        // Use setTimeout to let Obsidian finish re-rendering the table DOM first.
-        // Trigger on doc/selection changes — Obsidian re-renders tables on cursor
-        // movement between cells, which destroys previously styled spans.
-        // NOT on viewportChanged (scroll) — that would re-style on every scroll tick.
-        if (update.docChanged || update.selectionSet) {
-          this.scheduleTableTaskCellStyling(update.view);
-        }
-      }
-
-      private tableHasTablesCache: { doc: unknown; hasTables: boolean } | null =
-        null;
-
-      private scheduleTableTaskCellStyling(view: EditorView): void {
-        const doc = view.state.doc;
-
-        // Check cache first
-        if (this.tableHasTablesCache && this.tableHasTablesCache.doc === doc) {
-          if (!this.tableHasTablesCache.hasTables) return;
-        } else {
-          // Build cache - check if document contains any tables
-          let hasTable = false;
-          for (let i = 1; i <= doc.lines && !hasTable; i++) {
-            if (isTableRow(doc.line(i).text)) {
-              hasTable = true;
-            }
-          }
-          this.tableHasTablesCache = { doc, hasTables: hasTable };
-          if (!hasTable) return;
-        }
-
-        if (this.tableCellStylingTimer !== null) {
-          window.clearTimeout(this.tableCellStylingTimer);
-        }
-        if (this.tableCellStylingLateTimer !== null) {
-          window.clearTimeout(this.tableCellStylingLateTimer);
-        }
-        // Fire twice: early (50ms) catches initial render, late (200ms) catches
-        // Obsidian's async re-render that destroys previously styled spans.
-        this.tableCellStylingTimer = window.setTimeout(() => {
-          this.tableCellStylingTimer = null;
-          this.styleTableTaskCells(view);
-        }, TABLE_CELL_STYLE_DEBOUNCE_DELAY);
-        this.tableCellStylingLateTimer = window.setTimeout(() => {
-          this.tableCellStylingLateTimer = null;
-          this.styleTableTaskCells(view);
-        }, 200);
-      }
-
-      /**
-       * Style table cells containing task keywords in the editor's rendered table view.
-       * Obsidian renders tables as separate DOM trees in Live Preview, so CodeMirror
-       * decorations don't reach them. This method walks the rendered table DOM and
-       * wraps keywords in styled spans.
-       */
-      private styleTableTaskCells(view: EditorView): void {
-        const parser = this.getParser();
-        if (!parser) return;
-
-        // Search the entire markdown view, not just .cm-editor
-        // In Live Preview, rendered tables live outside the CodeMirror DOM
-        const mdView = view.dom.closest('.markdown-source-view');
-        if (!mdView) return;
-
-        // Quick check - skip if no table cells exist
-        const tableCells = mdView.querySelectorAll('.table-cell-wrapper');
-        if (tableCells.length === 0) return;
-
-        tableCells.forEach((cell) => {
-          if (!cell.instanceOf(HTMLElement)) return;
-
-          const text = cell.textContent || '';
-          if (!text.trim()) return;
-
-          // Style task keyword (skip if already styled)
-          if (!cell.querySelector('.todoseq-keyword-formatted')) {
-            // Check first <br>-split part for task keyword
-            const firstPart = getCellTaskLine(text);
-            if (parser.testRegex.test(firstPart)) {
-              const match = parser.testRegex.exec(firstPart);
-              if (match && match[4]) {
-                const keyword = match[4];
-                const isCompleted = KeywordManager.isCompletedKeyword(
-                  keyword,
-                  this.settings,
-                );
-                const isArchived = KeywordManager.isArchivedKeyword(
-                  keyword,
-                  this.settings,
-                );
-
-                let cssClasses = 'todoseq-keyword-formatted';
-                if (isCompleted) cssClasses += ' todoseq-completed-keyword';
-                if (isArchived) cssClasses += ' todoseq-archived-keyword';
-
-                const keywordStart =
-                  (match[1]?.length || 0) +
-                  (match[2]?.length || 0) +
-                  (match[3]?.length || 0);
-                this.wrapKeywordInNode(cell, keyword, keywordStart, cssClasses);
-
-                // Style completed/archived task text after keyword
-                if (isCompleted || isArchived) {
-                  const kwSpan = cell.querySelector(
-                    '.todoseq-keyword-formatted',
-                  );
-                  if (kwSpan && kwSpan.nextSibling) {
-                    const completedContainer = createSpan({
-                      cls: isCompleted
-                        ? 'todoseq-completed-task-text'
-                        : 'todoseq-archived-task-text',
-                    });
-                    const remaining: ChildNode[] = [];
-                    let cur: ChildNode | null = kwSpan.nextSibling;
-                    while (cur !== null) {
-                      remaining.push(cur);
-                      cur = cur.nextSibling;
-                    }
-                    remaining.forEach((n) => completedContainer.appendChild(n));
-                    kwSpan.parentNode?.insertBefore(
-                      completedContainer,
-                      kwSpan.nextSibling,
-                    );
-                  }
-                }
-              }
-            }
-          }
-
-          // Style date keywords (SCHEDULED:, DEADLINE:, CLOSED:, STARTED:) — independent of task keyword
-          if (
-            !cell.querySelector(
-              '.todoseq-scheduled-line, .todoseq-deadline-line, .todoseq-closed-line, .todoseq-started-line',
-            )
-          ) {
-            if (
-              text.includes('SCHEDULED:') ||
-              text.includes('DEADLINE:') ||
-              text.includes('CLOSED:') ||
-              text.includes('STARTED:')
-            ) {
-              this.wrapDateKeywordsInNode(cell);
-            }
-          }
-
-          // Style priority tokens ([#A], [#B], [#C])
-          if (!cell.querySelector('[data-priority]')) {
-            this.wrapPriorityTokensInNode(cell);
-          }
-
-          // Style DESCRIPTION: keyword inside table cells
-          if (
-            !cell.querySelector('.todoseq-task-description') &&
-            text.includes('DESCRIPTION:')
-          ) {
-            this.wrapDescriptionInNode(cell);
-          }
-        });
-      }
-
-      /**
-       * Walk text nodes and wrap the keyword in a styled span.
-       */
-      private wrapKeywordInNode(
-        container: HTMLElement,
-        keyword: string,
-        keywordStart: number,
-        cssClasses: string,
-      ): void {
-        let offset = 0;
-        const walker = window.activeDocument.createTreeWalker(
-          container,
-          NodeFilter.SHOW_TEXT,
-        );
-        let node: Text | null;
-        while ((node = walker.nextNode() as Text | null)) {
-          const text = node.textContent || '';
-          const idx = keywordStart - offset;
-          if (idx >= 0 && idx < text.length) {
-            const kwEnd = idx + keyword.length;
-            // Bail out if keyword spans across multiple text nodes
-            // (Obsidian may split/merge nodes, making raw offsets unreliable)
-            if (kwEnd > text.length) break;
-            const before = text.substring(0, idx);
-            const after = text.substring(kwEnd);
-            const span = createSpan({
-              cls: cssClasses,
-              text: keyword,
-              attr: { 'data-task-keyword': keyword },
-            });
-            const parent = node.parentNode;
-            if (parent) {
-              if (before)
-                parent.insertBefore(
-                  window.activeDocument.createTextNode(before),
-                  node,
-                );
-              parent.insertBefore(span, node);
-              if (after)
-                parent.insertBefore(
-                  window.activeDocument.createTextNode(after),
-                  node,
-                );
-              parent.removeChild(node);
-            }
-            break;
-          }
-          offset += text.length;
-        }
-      }
-
-      /**
-       * Wrap date lines in table cells to match reader view structure.
-       * Creates: <span class="todoseq-{type}-line"><span class="todoseq-{type}-keyword">KEYWORD:</span> date text</span>
-       * The outer span styles the entire line (muted, smaller font).
-       */
-      private wrapDateKeywordsInNode(container: HTMLElement): void {
-        const dateKeywords = [
-          { keyword: 'SCHEDULED:', type: 'scheduled' },
-          { keyword: 'DEADLINE:', type: 'deadline' },
-          { keyword: 'CLOSED:', type: 'closed' },
-          { keyword: 'STARTED:', type: 'started' },
-        ];
-
-        for (const { keyword, type } of dateKeywords) {
-          const walker = window.activeDocument.createTreeWalker(
-            container,
-            NodeFilter.SHOW_TEXT,
-          );
-          let node: Text | null;
-          while ((node = walker.nextNode() as Text | null)) {
-            const text = node.textContent || '';
-            const idx = text.indexOf(keyword);
-            if (idx === -1) continue;
-
-            const parent = node.parentNode;
-            if (!parent) continue;
-
-            // Build the date line span (outer wrapper — gets muted styling)
-            const lineSpan = createSpan({
-              cls: `todoseq-${type}-line`,
-              attr: { 'data-date-line-type': type },
-            });
-
-            // Before keyword text
-            const beforeText = text.substring(0, idx);
-            if (beforeText) {
-              lineSpan.appendChild(
-                window.activeDocument.createTextNode(beforeText),
-              );
-            }
-
-            // Keyword sub-span (gets keyword-specific styling)
-            lineSpan.createSpan({
-              cls: `todoseq-${type}-keyword`,
-              text: keyword,
-              attr: { 'data-date-keyword': keyword },
-            });
-
-            // After keyword text in same text node
-            const afterText = text.substring(idx + keyword.length);
-            if (afterText) {
-              lineSpan.appendChild(
-                window.activeDocument.createTextNode(afterText),
-              );
-            }
-
-            // Collect following text nodes until we hit a <br> or non-text node
-            // These are the date value nodes (e.g., "<2026-07-11>")
-            let nextSibling: ChildNode | null = node.nextSibling;
-            while (nextSibling) {
-              const next = nextSibling.nextSibling;
-              if (nextSibling.nodeName === 'BR') break;
-              if (nextSibling.nodeType === Node.TEXT_NODE) {
-                lineSpan.appendChild(nextSibling);
-              } else {
-                break;
-              }
-              nextSibling = next;
-            }
-
-            // Replace the original keyword text node with the assembled line span
-            parent.replaceChild(lineSpan, node);
-            break; // restart walker for next keyword since DOM changed
-          }
-        }
-      }
-
-      /**
-       * Style priority tokens in table cells.
-       * Obsidian renders [#A] as [ <a class="tag" href="#A">#A</a> ].
-       * We strip the brackets and wrap the <a> in a pill-styled span.
-       */
-      private wrapPriorityTokensInNode(container: HTMLElement): void {
-        const tagLinks = container.querySelectorAll('a.tag[href^="#"]');
-        tagLinks.forEach((link) => {
-          const href = link.getAttribute('href') || '';
-          const letter = href.substring(1).toUpperCase();
-          if (letter !== 'A' && letter !== 'B' && letter !== 'C') return;
-          if (link.closest('.todoseq-edit-priority-raw')) return;
-
-          // Strip opening bracket from previous text node
-          const prev = link.previousSibling;
-          if (prev && prev.nodeType === Node.TEXT_NODE) {
-            const t = prev.textContent || '';
-            const m = t.match(/\[\s*$/);
-            if (m) prev.textContent = t.substring(0, t.length - m[0].length);
-          }
-
-          // Strip closing bracket from next text node
-          const next = link.nextSibling;
-          if (next && next.nodeType === Node.TEXT_NODE) {
-            const t = next.textContent || '';
-            const m = t.match(/^\s*\]/);
-            if (m) next.textContent = t.substring(m[0].length);
-          }
-
-          // Strip the # from the link text and remove Obsidian tag styling
-          link.textContent = letter;
-          link.classList.remove('tag');
-          link.removeAttribute('href');
-          link.removeAttribute('target');
-          link.removeAttribute('rel');
-
-          // Replace the <a> with plain text in the pill span
-          const priorityClass =
-            letter === 'A'
-              ? 'priority-high'
-              : letter === 'B'
-                ? 'priority-med'
-                : 'priority-low';
-          const span = createSpan({
-            cls: `todoseq-edit-priority-pill todoseq-priority-badge ${priorityClass}`,
-            text: letter,
-            attr: {
-              'data-priority': letter,
-              'aria-label': `Priority ${letter}`,
-            },
-          });
-          link.parentNode?.replaceChild(span, link);
-        });
-      }
-
-      /**
-       * Wrap DESCRIPTION: keyword in a table cell with styled spans.
-       */
-      private wrapDescriptionInNode(container: HTMLElement): void {
-        const walker = window.activeDocument.createTreeWalker(
-          container,
-          NodeFilter.SHOW_TEXT,
-        );
-        let node: Text | null;
-        while ((node = walker.nextNode() as Text | null)) {
-          const text = node.textContent || '';
-          const idx = text.indexOf('DESCRIPTION:');
-          if (idx === -1) continue;
-
-          const parent = node.parentNode;
-          if (!parent) continue;
-
-          const beforeText = text.substring(0, idx);
-          const afterText = text.substring(idx + 'DESCRIPTION:'.length);
-
-          // Create description container
-          const descContainer = createSpan({
-            cls: 'todoseq-task-description',
-            attr: {
-              'data-description-line': 'true',
-              role: 'note',
-            },
-          });
-
-          // Add text before DESCRIPTION:
-          if (beforeText) {
-            parent.insertBefore(
-              window.activeDocument.createTextNode(beforeText),
-              node,
-            );
-          }
-
-          // Add the keyword
-          descContainer.createSpan({
-            cls: 'todoseq-description-keyword',
-            text: 'DESCRIPTION:',
-          });
-
-          // Add text after DESCRIPTION:
-          if (afterText) {
-            descContainer.appendChild(
-              window.activeDocument.createTextNode(afterText),
-            );
-          }
-
-          parent.insertBefore(descContainer, node);
-          parent.removeChild(node);
-          break;
-        }
+        super(view, settings, getParser, getDependencyManager);
       }
     },
     {

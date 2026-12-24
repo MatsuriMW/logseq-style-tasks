@@ -6,6 +6,7 @@
 import {
   DashboardRenderer,
   DashboardCallbacks,
+  blockedGroupColor,
 } from '../src/view/embedded-dashboard/dashboard-renderer';
 import { DashboardCodeBlockProcessor } from '../src/view/embedded-dashboard/dashboard-code-block-processor';
 import TodoTracker from '../src/main';
@@ -68,6 +69,43 @@ function params(
 function noopCallbacks(): DashboardCallbacks {
   return { onOpenQuery: jest.fn() };
 }
+
+describe('blockedGroupColor', () => {
+  it('gives the blocked bucket the warning hue', () => {
+    expect(blockedGroupColor('blocked:true')).toContain('--color-orange');
+  });
+
+  it('keeps the unblocked bucket secondary', () => {
+    expect(blockedGroupColor('blocked:false')).toContain('--text-muted');
+  });
+});
+
+describe('blocked dashboard colors', () => {
+  it('keeps the more tail faint when grouping by blocked state', () => {
+    const renderer = new DashboardRenderer(createBaseSettings());
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    renderer.renderCard(
+      host,
+      result({
+        total: 6,
+        groups: [
+          group('blocked:true', 'Blocked', 4, 'blocked:true'),
+          group('more', '2 more', 2, ''),
+        ],
+      }),
+      params({ groupBy: 'blocked', display: 'bar', maxGroups: 1 }),
+      noopCallbacks(),
+    );
+
+    const tail = host.querySelector<HTMLElement>(
+      '.todoseq-dashboard-bar-row[data-key="more"]',
+    );
+    expect(tail?.style.getPropertyValue('--todoseq-bar-color')).toBe(
+      'var(--text-faint)',
+    );
+  });
+});
 
 describe('DashboardRenderer', () => {
   let renderer: DashboardRenderer;
@@ -461,10 +499,13 @@ describe('DashboardRenderer', () => {
         `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
           d.getDate(),
         ).padStart(2, '0')}`;
+      // Start on the Monday of the previous week so the grid always contains
+      // at least one past day: the production window starts on this week's
+      // Monday, which is today when today is a Monday.
       const windowStart = new Date(
         today.getFullYear(),
         today.getMonth(),
-        today.getDate() - ((today.getDay() + 6) % 7),
+        today.getDate() - (((today.getDay() + 6) % 7) + 7),
       );
       const days = Array.from({ length: 26 * 7 }, (_, i) => {
         const day = new Date(
@@ -474,7 +515,7 @@ describe('DashboardRenderer', () => {
         );
         return { date: key(day), count: 0 };
       });
-      const todayIdx = (today.getDay() + 6) % 7;
+      const todayIdx = ((today.getDay() + 6) % 7) + 7;
       days[todayIdx] = { date: key(today), count: 2 };
       days[todayIdx + 1] = {
         date: key(
@@ -482,18 +523,12 @@ describe('DashboardRenderer', () => {
         ),
         count: 4,
       };
-      if (todayIdx >= 1) {
-        days[todayIdx - 1] = {
-          date: key(
-            new Date(
-              today.getFullYear(),
-              today.getMonth(),
-              today.getDate() - 1,
-            ),
-          ),
-          count: 9, // past day: aggregation keeps this at 0 in production
-        };
-      }
+      days[todayIdx - 1] = {
+        date: key(
+          new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1),
+        ),
+        count: 9, // past day: aggregation keeps this at 0 in production
+      };
       return result({
         total: 160,
         groups: [],
@@ -539,6 +574,20 @@ describe('DashboardRenderer', () => {
         '.todoseq-dashboard-heatmap-cell.past',
       );
       expect(pastCells?.length).toBeGreaterThan(0);
+      const today = new Date();
+      const yesterday = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate() - 1,
+      );
+      const yesterdayKey = `${yesterday.getFullYear()}-${String(
+        yesterday.getMonth() + 1,
+      ).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+      expect(
+        grid?.querySelector(
+          `.todoseq-dashboard-heatmap-cell.past[data-date="${yesterdayKey}"]`,
+        ),
+      ).not.toBeNull();
       pastCells?.forEach((cell) => {
         expect(cell.getAttribute('role')).toBeNull();
       });
@@ -735,29 +784,41 @@ describe('DashboardRenderer', () => {
   });
 
   describe('empty and error states', () => {
-    it('renders the empty state when no tasks match', () => {
+    it('renders the shared no-match copy when no tasks match', () => {
       renderer.renderCard(
         host,
         result({ total: 0, groups: [] }),
         params(),
         noopCallbacks(),
       );
-      const empty = host.querySelector('.todoseq-dashboard-empty');
+      const empty = host.querySelector('.todoseq-empty-state');
       expect(empty).not.toBeNull();
-      expect(empty?.textContent).toContain('No tasks match');
-      expect(empty?.textContent).toContain('Nothing in the vault matches');
-      // Mockup layout: icon left, title + hint stacked to the right
+      // params() carries a search query: the query-narrowed copy.
+      expect(empty?.textContent).toContain('No matching tasks');
+      expect(empty?.textContent).toContain(
+        'Try clearing the search or changing view filters to see more tasks.',
+      );
       expect(
-        empty?.querySelector('.todoseq-dashboard-empty-icon'),
-      ).not.toBeNull();
-      const text = empty?.querySelector('.todoseq-dashboard-empty-text');
-      expect(text).not.toBeNull();
+        empty?.querySelector('.todoseq-empty-state-title')?.textContent,
+      ).toBe('No matching tasks');
       expect(
-        text?.querySelector('.todoseq-dashboard-empty-title')?.textContent,
-      ).toBe('No tasks match');
-      expect(
-        text?.querySelector('.todoseq-dashboard-empty-hint'),
-      ).not.toBeNull();
+        empty?.querySelector('.todoseq-empty-state-subtitle')?.textContent,
+      ).toBe(
+        'Try clearing the search or changing view filters to see more tasks.',
+      );
+    });
+
+    it('uses the no-query copy when no search is active', () => {
+      renderer.renderCard(
+        host,
+        result({ total: 0, groups: [] }),
+        params({ searchQuery: undefined }),
+        noopCallbacks(),
+      );
+      const empty = host.querySelector('.todoseq-empty-state');
+      expect(empty?.textContent).toContain(
+        'Add a matching task to see it here.',
+      );
     });
 
     it('renders a one-line error while keeping the header', () => {
@@ -1148,7 +1209,7 @@ describe('DashboardRenderer', () => {
         params(),
         callbacks,
       );
-      expect(content.querySelector('.todoseq-dashboard-empty')).not.toBeNull();
+      expect(content.querySelector('.todoseq-empty-state')).not.toBeNull();
     });
 
     it('rebuilds from empty state when tasks return', () => {
@@ -1160,7 +1221,7 @@ describe('DashboardRenderer', () => {
         callbacks,
       );
       renderer.updateContent(content, result(), params(), callbacks);
-      expect(content.querySelector('.todoseq-dashboard-empty')).toBeNull();
+      expect(content.querySelector('.todoseq-empty-state')).toBeNull();
       expect(
         content.querySelectorAll('.todoseq-dashboard-bar-row').length,
       ).toBe(3);
@@ -1303,11 +1364,17 @@ describe('DashboardCodeBlockProcessor', () => {
     getTasksMock.mockImplementationOnce(() => {
       throw new Error('transient');
     });
-    await processor['refreshDashboard'](dashboard);
+    await processor['refreshDashboard'](
+      Array.from(processor['activeDashboards'].keys())[0],
+      dashboard,
+    );
     expect(el.querySelector('.todoseq-dashboard-error')).not.toBeNull();
     expect(dashboard.contentRoot).toBeNull();
 
-    await processor['refreshDashboard'](dashboard);
+    await processor['refreshDashboard'](
+      Array.from(processor['activeDashboards'].keys())[0],
+      dashboard,
+    );
     expect(el.querySelector('.todoseq-dashboard-error')).toBeNull();
     expect(el.querySelector('.todoseq-dashboard-container')).not.toBeNull();
   });
@@ -1425,7 +1492,8 @@ describe('DashboardCodeBlockProcessor', () => {
     });
     await jest.advanceTimersByTimeAsync(0);
     expect(host.querySelector('.todoseq-dashboard-container')).not.toBeNull();
-  });  it('cleanup unsubscribes and clears tracked blocks', async () => {
+  });
+  it('cleanup unsubscribes and clears tracked blocks', async () => {
     const processor = makeProcessor();
     await processSource(processor);
     processor.cleanup();
@@ -1470,24 +1538,26 @@ describe('DashboardCodeBlockProcessor', () => {
       // Invoke handler directly with archivedSource (state grouping)
       const handler = registerProcessorMock.mock.calls.find(
         (call) => call[0] === 'todoseq-dashboard',
-      )?.[1] as (source: string, el: HTMLElement, ctx: unknown) => Promise<void>;
+      )?.[1] as (
+        source: string,
+        el: HTMLElement,
+        ctx: unknown,
+      ) => Promise<void>;
       await handler(archivedSource, host, { sourcePath: 'note.md' });
 
       // The card's total should only count the active task
-      const total = host.querySelector(
-        '.todoseq-dashboard-total',
-      )?.textContent;
+      const total = host.querySelector('.todoseq-dashboard-total')?.textContent;
       expect(total).toBe('1 task');
 
       // State groups should only include non-archived states
       const rows = host.querySelectorAll('.todoseq-dashboard-bar-row');
       expect(rows.length).toBe(1); // only TODO/active
-      expect(rows[0].querySelector('.todoseq-dashboard-bar-label')?.textContent).toBe(
-        'Active',
-      );
-      expect(rows[0].querySelector('.todoseq-dashboard-bar-count')?.textContent).toBe(
-        '1',
-      );
+      expect(
+        rows[0].querySelector('.todoseq-dashboard-bar-label')?.textContent,
+      ).toBe('Active');
+      expect(
+        rows[0].querySelector('.todoseq-dashboard-bar-count')?.textContent,
+      ).toBe('1');
 
       // The archived group must not appear (archived tasks filtered before aggregation)
       const archivedRow = host.querySelector(
@@ -1519,13 +1589,15 @@ describe('DashboardCodeBlockProcessor', () => {
       const processor = makeProcessor();
       const handler = registerProcessorMock.mock.calls.find(
         (call) => call[0] === 'todoseq-dashboard',
-      )?.[1] as (source: string, el: HTMLElement, ctx: unknown) => Promise<void>;
+      )?.[1] as (
+        source: string,
+        el: HTMLElement,
+        ctx: unknown,
+      ) => Promise<void>;
       await handler(archivedSource, host, { sourcePath: 'note.md' });
 
       // SHIPPED is an archived keyword — excluded from the card
-      const total = host.querySelector(
-        '.todoseq-dashboard-total',
-      )?.textContent;
+      const total = host.querySelector('.todoseq-dashboard-total')?.textContent;
       expect(total).toBe('1 task');
     });
 
@@ -1545,24 +1617,26 @@ describe('DashboardCodeBlockProcessor', () => {
       const processor = makeProcessor();
       const handler = registerProcessorMock.mock.calls.find(
         (call) => call[0] === 'todoseq-dashboard',
-      )?.[1] as (source: string, el: HTMLElement, ctx: unknown) => Promise<void>;
+      )?.[1] as (
+        source: string,
+        el: HTMLElement,
+        ctx: unknown,
+      ) => Promise<void>;
       await handler(archivedSource, host, { sourcePath: 'note.md' });
 
       // Total: 2 non-archived tasks, not 3
-      const total = host.querySelector(
-        '.todoseq-dashboard-total',
-      )?.textContent;
+      const total = host.querySelector('.todoseq-dashboard-total')?.textContent;
       expect(total).toBe('2 tasks');
 
       // Both non-archived tasks are DOING → 'Active' group
       const rows = host.querySelectorAll('.todoseq-dashboard-bar-row');
       expect(rows.length).toBe(1);
-      expect(rows[0].querySelector('.todoseq-dashboard-bar-label')?.textContent).toBe(
-        'Active',
-      );
-      expect(rows[0].querySelector('.todoseq-dashboard-bar-count')?.textContent).toBe(
-        '2',
-      );
+      expect(
+        rows[0].querySelector('.todoseq-dashboard-bar-label')?.textContent,
+      ).toBe('Active');
+      expect(
+        rows[0].querySelector('.todoseq-dashboard-bar-count')?.textContent,
+      ).toBe('2');
     });
 
     it('does not render an archived state group when all tasks are archived', async () => {
@@ -1572,15 +1646,21 @@ describe('DashboardCodeBlockProcessor', () => {
       const processor = makeProcessor();
       const handler = registerProcessorMock.mock.calls.find(
         (call) => call[0] === 'todoseq-dashboard',
-      )?.[1] as (source: string, el: HTMLElement, ctx: unknown) => Promise<void>;
+      )?.[1] as (
+        source: string,
+        el: HTMLElement,
+        ctx: unknown,
+      ) => Promise<void>;
       await handler(archivedSource, host, { sourcePath: 'note.md' });
 
       // Empty state: no tasks match
-      expect(host.querySelector('.todoseq-dashboard-empty')?.textContent).toContain(
-        'No tasks match',
+      expect(host.querySelector('.todoseq-empty-state')?.textContent).toContain(
+        'No matching tasks',
       );
       // No bar rows (no non-archived tasks to group)
-      expect(host.querySelectorAll('.todoseq-dashboard-bar-row').length).toBe(0);
+      expect(host.querySelectorAll('.todoseq-dashboard-bar-row').length).toBe(
+        0,
+      );
     });
 
     it('excludes archived tasks from refreshDashboard path too', async () => {
@@ -1591,7 +1671,11 @@ describe('DashboardCodeBlockProcessor', () => {
       const processor = makeProcessor();
       const handler = registerProcessorMock.mock.calls.find(
         (call) => call[0] === 'todoseq-dashboard',
-      )?.[1] as (source: string, el: HTMLElement, ctx: unknown) => Promise<void>;
+      )?.[1] as (
+        source: string,
+        el: HTMLElement,
+        ctx: unknown,
+      ) => Promise<void>;
       await handler(archivedSource, host, { sourcePath: 'note.md' });
 
       // Get the tracked dashboard and trigger a refresh
@@ -1616,16 +1700,14 @@ describe('DashboardCodeBlockProcessor', () => {
         }),
       ]);
 
-      await processor['refreshDashboard'](dashboard);
+      await processor['refreshDashboard'](
+        Array.from(processor['activeDashboards'].keys())[0],
+        dashboard,
+      );
 
       // After refresh: only the DOING task counted
-      const total = host.querySelector(
-        '.todoseq-dashboard-total',
-      )?.textContent;
+      const total = host.querySelector('.todoseq-dashboard-total')?.textContent;
       expect(total).toBe('1 task');
     });
-
   });
 });
-
-

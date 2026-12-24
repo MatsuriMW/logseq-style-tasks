@@ -41,6 +41,10 @@ jest.mock('../src/view/editor-extensions/date-autocomplete', () => ({
   dateAutocompleteExtension: jest.fn().mockReturnValue([]),
 }));
 
+jest.mock('../src/view/editor-extensions/property-drawer-fold', () => ({
+  propertyDrawerFoldExtension: jest.fn().mockReturnValue([]),
+}));
+
 jest.mock('../src/view/task-list/task-list-view', () => {
   const TaskListView = jest.fn().mockImplementation(function () {
     this.getViewType = jest.fn().mockReturnValue('todoseq-view');
@@ -288,6 +292,114 @@ describe('UIManager', () => {
       const element = activeDocument.createElement('span');
       const result = uiManager.getEditorViewFromElement(element);
       expect(result).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Editor decoration registration
+  // ---------------------------------------------------------------------------
+  describe('setupEditorDecorations', () => {
+    it('registers the property drawer fold extension', () => {
+      uiManager.setupEditorDecorations();
+
+      const foldModule = jest.requireMock(
+        '../src/view/editor-extensions/property-drawer-fold',
+      ) as { propertyDrawerFoldExtension: jest.Mock };
+      const registerEditorExtension =
+        pluginMock.registerEditorExtension as jest.Mock;
+      const registered = registerEditorExtension.mock
+        .calls[0]?.[0] as unknown[];
+      const foldExtension =
+        foldModule.propertyDrawerFoldExtension.mock.results[0]?.value;
+
+      expect(foldModule.propertyDrawerFoldExtension).toHaveBeenCalledTimes(1);
+      expect(registered).toHaveLength(3);
+      expect(registered).toContain(foldExtension);
+
+      const extension = registerEditorExtension.mock.results[0]?.value;
+      const taskFormatters = pluginMock.taskFormatters as Map<string, unknown>;
+      expect(taskFormatters.get('editor-extension')).toBe(extension);
+      expect(registerEditorExtension).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('setupTaskFormatting', () => {
+    it('routes through updateTaskFormatting and checkbox listener setup', () => {
+      const updateSpy = jest
+        .spyOn(uiManager as any, 'updateTaskFormatting')
+        .mockImplementation(() => {});
+      const checkboxSpy = jest
+        .spyOn(uiManager as any, 'setupCheckboxEventListeners')
+        .mockImplementation(() => {});
+
+      uiManager.setupTaskFormatting();
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(checkboxSpy).toHaveBeenCalledTimes(1);
+
+      updateSpy.mockRestore();
+      checkboxSpy.mockRestore();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Owned setup teardown
+  // ---------------------------------------------------------------------------
+  describe('owned setup teardown', () => {
+    it('removes a capture-phase listener recorded by setup', () => {
+      const target = activeDocument.createElement('div');
+      const handler = jest.fn();
+      (
+        uiManager as unknown as {
+          registerCapturedListener: (
+            target: EventTarget,
+            type: string,
+            handler: EventListener,
+          ) => void;
+        }
+      ).registerCapturedListener(target, 'contextmenu', handler);
+
+      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      uiManager.cleanup();
+      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops delayed setup after cleanup', () => {
+      jest.useFakeTimers();
+      const workspace = (
+        pluginMock as unknown as {
+          app: {
+            workspace: {
+              getLeavesOfType: jest.Mock;
+              on: jest.Mock;
+            };
+          };
+        }
+      ).app.workspace;
+      workspace.getLeavesOfType.mockReturnValue([]);
+
+      uiManager.setupTaskKeywordContextMenu();
+      expect(workspace.getLeavesOfType).toHaveBeenCalledTimes(1);
+
+      const fileOpen = workspace.on.mock.calls.find(
+        (call: unknown[]) => call[0] === 'file-open',
+      )?.[1] as ((file: unknown) => void) | undefined;
+      expect(fileOpen).toBeDefined();
+      const { TFile: MockTFile } = jest.requireMock('obsidian') as {
+        TFile: new (path: string) => { path: string; extension: string };
+      };
+      const file = new MockTFile('note.md');
+      file.extension = 'md';
+      fileOpen?.(file);
+
+      uiManager.cleanup();
+      jest.runOnlyPendingTimers();
+
+      expect(workspace.getLeavesOfType).toHaveBeenCalledTimes(1);
+      jest.useRealTimers();
     });
   });
 

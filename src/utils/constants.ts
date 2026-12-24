@@ -5,26 +5,6 @@
  */
 
 // ============================================================================
-// Viewport Breakpoints
-// ============================================================================
-
-/**
- * Breakpoint for distinguishing phones from tablets.
- * Viewport widths <= this value are considered phones.
- * Matches the existing CSS media query breakpoint at 768px.
- *
- * Device reference (viewport width in portrait):
- * - iPhone SE: 375px
- * - iPhone 12/13/14: 390px
- * - iPhone 12/13/14 Pro Max: 428px
- * - iPhone 15 Pro Max: 430px
- * - Android phones: 320-480px
- * - iPad Mini: 768px (smallest tablet)
- * - Android tablets: 600px+
- */
-export const TABLET_BREAKPOINT = 768;
-
-// ============================================================================
 // Documentation URLs
 // ============================================================================
 
@@ -42,6 +22,13 @@ export const DOCS_SEARCH_URL = `${DOCS_BASE_URL}/search.html`;
  * Main documentation index page URL
  */
 export const DOCS_INDEX_URL = `${DOCS_BASE_URL}/index.html`;
+
+// ============================================================================
+// View Identifiers
+// ============================================================================
+
+/** Ribbon/view icon id for the TODOseq task list. */
+export const TASK_VIEW_ICON = 'list-todo';
 
 // ============================================================================
 // Built-in Task Keywords

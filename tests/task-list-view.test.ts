@@ -15,6 +15,9 @@ import {
 } from './helpers/test-helper';
 import { Task } from '../src/types/task';
 import { createSavedSearch } from '../src/services/saved-search-manager';
+import { Search } from '../src/search/search';
+import type { DependencyIssue } from '../src/types/task-dependency';
+import { Notice, Platform } from 'obsidian';
 
 // Mock obsidian
 jest.mock('obsidian', () => ({
@@ -46,6 +49,7 @@ jest.mock('obsidian', () => ({
   Platform: { isMobile: false, isMacOS: false },
   MarkdownView: jest.fn(),
   setIcon: jest.fn(),
+  setTooltip: jest.fn(),
   Notice: jest.fn(),
   Menu: jest.fn().mockImplementation(() => ({
     addItem: jest.fn().mockReturnThis(),
@@ -98,9 +102,15 @@ jest.mock('../src/view/task-list/task-item-renderer', () => ({
       li.setAttribute('data-path', task.path);
       li.setAttribute('data-line', String(task.line));
       li.classList.add('todoseq-task-item');
+      li.textContent = task.text;
       return li;
     }),
-    updateTaskElementContent: jest.fn(),
+    updateTaskElementContent: jest
+      .fn()
+      .mockImplementation((task: Task, element: HTMLElement) => {
+        element.textContent = task.text;
+        element.setAttribute('data-raw-text', task.rawText);
+      }),
     renderTaskTextWithLinks: jest.fn(),
   })),
 }));
@@ -460,9 +470,9 @@ describe('TaskListView', () => {
 
       await view.refreshVisibleList();
 
-      const title = view.contentEl.querySelector('.todoseq-panel-empty-title');
+      const title = view.contentEl.querySelector('.todoseq-empty-state-title');
       const subtitle = view.contentEl.querySelector(
-        '.todoseq-panel-empty-subtitle',
+        '.todoseq-empty-state-subtitle',
       );
       expect(title?.textContent).toBe('All tasks are future-dated');
       expect(subtitle?.textContent).toBe(
@@ -477,14 +487,125 @@ describe('TaskListView', () => {
       view.updateTasks(futureTasks);
 
       const filter = view['taskListFilter'];
-      jest.spyOn(filter, 'transformForView').mockReturnValue([]);
+      const transformSpy = jest
+        .spyOn(filter, 'transformForView')
+        .mockReturnValue([]);
       const countSpy = jest
         .spyOn(filter, 'countHiddenByFilters')
         .mockReturnValue({ future: 1, completed: 0 });
 
       await view.refreshVisibleList();
 
-      expect(countSpy).toHaveBeenCalledWith(futureTasks, 'showAll');
+      // The refresh threads ONE classifications map through the transform
+      // and the hidden-count pass (single classification pass per refresh).
+      const sharedClassifications = transformSpy.mock.calls[0][3];
+      expect(sharedClassifications).toBeInstanceOf(Map);
+      expect(countSpy).toHaveBeenCalledTimes(1);
+      expect(countSpy).toHaveBeenCalledWith(
+        futureTasks,
+        'showAll',
+        sharedClassifications,
+      );
+    });
+  });
+
+  describe('refreshVisibleList in-place DOM reconcile', () => {
+    /**
+     * setUpListContainer mirrors onOpen's structure (toolbar-less): the
+     * refresh looks for the task list inside `taskListContainer`.
+     */
+    function setUpListContainer(): HTMLElement {
+      if (!view['contentEl']) {
+        view['contentEl'] = activeDocument.createElement('div');
+      }
+      const container = view['contentEl'];
+      // isConnected assertions need the tree rooted in the document.
+      if (!container.isConnected) {
+        activeDocument.body.appendChild(container);
+      }
+      if (!view['taskListContainer']) {
+        const listContainer = activeDocument.createElement('div');
+        listContainer.className = 'todoseq-task-list-container';
+        container.appendChild(listContainer);
+        view['taskListContainer'] = listContainer;
+      }
+      return view['taskListContainer'];
+    }
+
+    function taskRows(list: Element): HTMLElement[] {
+      return Array.from(
+        list.querySelectorAll('li.todoseq-task-item'),
+      ) as HTMLElement[];
+    }
+
+    it('preserves the list element identity across refreshes', async () => {
+      const listContainer = setUpListContainer();
+      view.updateTasks(taskStateManagerMock.getTasks() as Task[]);
+      await view.refreshVisibleList();
+      const listBefore = listContainer.querySelector('ul.todoseq-task-list');
+      expect(listBefore).not.toBeNull();
+
+      await view.refreshVisibleList();
+
+      const listAfter = listContainer.querySelector('ul.todoseq-task-list');
+      // The cloneNode/replaceChild double-buffer swap created a NEW list
+      // element on every refresh, forcing a full relayout; the in-place
+      // reconcile keeps the same list element in the DOM.
+      expect(listAfter).toBe(listBefore);
+    });
+
+    it('keeps the same row nodes for unchanged tasks', async () => {
+      setUpListContainer();
+      view.updateTasks(taskStateManagerMock.getTasks() as Task[]);
+      await view.refreshVisibleList();
+      const list = view['taskListContainer'].querySelector(
+        'ul.todoseq-task-list',
+      );
+      const rowsBefore = taskRows(list);
+      expect(rowsBefore).toHaveLength(2);
+
+      await view.refreshVisibleList();
+
+      const rowsAfter = taskRows(list);
+      expect(rowsAfter[0]).toBe(rowsBefore[0]);
+      expect(rowsAfter[1]).toBe(rowsBefore[1]);
+    });
+
+    it('detaches rows of tasks that left the view', async () => {
+      const listContainer = setUpListContainer();
+      const original = (taskStateManagerMock.getTasks as jest.Mock)() as Task[];
+      view.updateTasks(original);
+      await view.refreshVisibleList();
+      const list = listContainer.querySelector('ul.todoseq-task-list');
+      expect(list).not.toBeNull();
+      const rowsBefore = taskRows(list);
+      expect(rowsBefore).toHaveLength(2);
+
+      // Task 2 disappears from the state manager.
+      view.updateTasks(original.slice(0, 1));
+      await view.refreshVisibleList();
+
+      expect(taskRows(list)).toHaveLength(1);
+      expect(rowsBefore[0].isConnected).toBe(true);
+      expect(rowsBefore[1].isConnected).toBe(false);
+    });
+
+    it('reflects reordered tasks while keeping both nodes', async () => {
+      const listContainer = setUpListContainer();
+      const original = (taskStateManagerMock.getTasks as jest.Mock)() as Task[];
+      view.updateTasks(original);
+      await view.refreshVisibleList();
+      const list = listContainer.querySelector('ul.todoseq-task-list');
+      const rowsBefore = taskRows(list);
+
+      view.updateTasks([...original].reverse());
+      await view.refreshVisibleList();
+
+      const rowsAfter = taskRows(list);
+      expect(rowsAfter[0]).toBe(rowsBefore[1]);
+      expect(rowsAfter[1]).toBe(rowsBefore[0]);
+      expect(rowsAfter[0].getAttribute('data-path')).toBe('test2.md');
+      expect(rowsAfter[1].getAttribute('data-path')).toBe('test1.md');
     });
   });
 
@@ -519,15 +640,15 @@ describe('TaskListView', () => {
 
     it('should start debounce timer when both dropdowns closed', () => {
       const captureSpy = jest
-        .spyOn(view as any, 'captureSearchToHistory')
+        .spyOn(view['searchSuggestions'] as any, 'captureSearchToHistory')
         .mockImplementation(() => {});
       const setTimeoutSpy = jest.spyOn(window, 'setTimeout');
 
-      view['searchHistoryDebounceTimer'] = null;
-      view['suggestionDropdown'] = null;
-      view['optionsDropdown'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
+      view['searchSuggestions']['suggestionDropdown'] = null;
+      view['searchSuggestions']['optionsDropdown'] = null;
 
-      view['handleSearchHistoryDebounce']('test query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('test query');
 
       expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 3000);
 
@@ -541,15 +662,15 @@ describe('TaskListView', () => {
 
     it('should not start timer when suggestion dropdown is visible', () => {
       const setTimeoutSpy = jest.spyOn(window, 'setTimeout');
-      view['suggestionDropdown'] = {
+      view['searchSuggestions']['suggestionDropdown'] = {
         isVisible: jest.fn().mockReturnValue(true),
       } as any;
-      view['optionsDropdown'] = {
+      view['searchSuggestions']['optionsDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
-      view['searchHistoryDebounceTimer'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
 
-      view['handleSearchHistoryDebounce']('test query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('test query');
 
       expect(setTimeoutSpy).not.toHaveBeenCalled();
       setTimeoutSpy.mockRestore();
@@ -557,15 +678,15 @@ describe('TaskListView', () => {
 
     it('should not start timer when options dropdown is visible', () => {
       const setTimeoutSpy = jest.spyOn(window, 'setTimeout');
-      view['suggestionDropdown'] = {
+      view['searchSuggestions']['suggestionDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
-      view['optionsDropdown'] = {
+      view['searchSuggestions']['optionsDropdown'] = {
         isVisible: jest.fn().mockReturnValue(true),
       } as any;
-      view['searchHistoryDebounceTimer'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
 
-      view['handleSearchHistoryDebounce']('test query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('test query');
 
       expect(setTimeoutSpy).not.toHaveBeenCalled();
       setTimeoutSpy.mockRestore();
@@ -573,11 +694,12 @@ describe('TaskListView', () => {
 
     it('should clear existing timer before starting new one', () => {
       const clearTimeoutSpy = jest.spyOn(window, 'clearTimeout');
-      view['searchHistoryDebounceTimer'] = 123 as unknown as number;
-      view['suggestionDropdown'] = null;
-      view['optionsDropdown'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] =
+        123 as unknown as number;
+      view['searchSuggestions']['suggestionDropdown'] = null;
+      view['searchSuggestions']['optionsDropdown'] = null;
 
-      view['handleSearchHistoryDebounce']('new query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('new query');
 
       expect(clearTimeoutSpy).toHaveBeenCalledWith(123);
       clearTimeoutSpy.mockRestore();
@@ -586,11 +708,11 @@ describe('TaskListView', () => {
     it('should still set timer for whitespace-only query', () => {
       const setTimeoutSpy = jest.spyOn(window, 'setTimeout');
 
-      view['searchHistoryDebounceTimer'] = null;
-      view['suggestionDropdown'] = null;
-      view['optionsDropdown'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
+      view['searchSuggestions']['suggestionDropdown'] = null;
+      view['searchSuggestions']['optionsDropdown'] = null;
 
-      view['handleSearchHistoryDebounce']('  ');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('  ');
 
       expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 3000);
 
@@ -599,16 +721,16 @@ describe('TaskListView', () => {
 
     it('should capture only the last query when called rapidly', () => {
       const captureSpy = jest
-        .spyOn(view as any, 'captureSearchToHistory')
+        .spyOn(view['searchSuggestions'] as any, 'captureSearchToHistory')
         .mockImplementation(() => {});
 
-      view['searchHistoryDebounceTimer'] = null;
-      view['suggestionDropdown'] = null;
-      view['optionsDropdown'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
+      view['searchSuggestions']['suggestionDropdown'] = null;
+      view['searchSuggestions']['optionsDropdown'] = null;
 
-      view['handleSearchHistoryDebounce']('first query');
-      view['handleSearchHistoryDebounce']('second query');
-      view['handleSearchHistoryDebounce']('final query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('first query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('second query');
+      view['searchSuggestions']['handleSearchHistoryDebounce']('final query');
 
       expect(captureSpy).not.toHaveBeenCalled();
 
@@ -624,37 +746,40 @@ describe('TaskListView', () => {
   describe('handleDropdownVisibilityChange', () => {
     it('should clear debounce timer when any dropdown visible', () => {
       const clearTimeoutSpy = jest.spyOn(window, 'clearTimeout');
-      view['searchHistoryDebounceTimer'] = 456 as unknown as number;
-      view['suggestionDropdown'] = {
+      view['searchSuggestions']['searchHistoryDebounceTimer'] =
+        456 as unknown as number;
+      view['searchSuggestions']['suggestionDropdown'] = {
         isVisible: jest.fn().mockReturnValue(true),
       } as any;
-      view['optionsDropdown'] = {
+      view['searchSuggestions']['optionsDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
 
-      view['handleDropdownVisibilityChange'](true);
+      view['searchSuggestions']['handleDropdownVisibilityChange'](true);
 
       expect(clearTimeoutSpy).toHaveBeenCalledWith(456);
-      expect(view['searchHistoryDebounceTimer']).toBeNull();
+      expect(
+        view['searchSuggestions']['searchHistoryDebounceTimer'],
+      ).toBeNull();
       clearTimeoutSpy.mockRestore();
     });
 
     it('should restart debounce timer when both dropdowns close', () => {
       jest.useFakeTimers();
       const handleDebounceSpy = jest
-        .spyOn(view as any, 'handleSearchHistoryDebounce')
+        .spyOn(view['searchSuggestions'] as any, 'handleSearchHistoryDebounce')
         .mockImplementation(() => {});
 
-      view['searchHistoryDebounceTimer'] = null;
-      view['suggestionDropdown'] = {
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
+      view['searchSuggestions']['suggestionDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
-      view['optionsDropdown'] = {
+      view['searchSuggestions']['optionsDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
       view['getSearchQuery'] = jest.fn().mockReturnValue('active query');
 
-      view['handleDropdownVisibilityChange'](false);
+      view['searchSuggestions']['handleDropdownVisibilityChange'](false);
 
       expect(handleDebounceSpy).toHaveBeenCalledWith('active query');
 
@@ -664,18 +789,18 @@ describe('TaskListView', () => {
 
     it('should not restart debounce when query is empty', () => {
       const handleDebounceSpy = jest
-        .spyOn(view as any, 'handleSearchHistoryDebounce')
+        .spyOn(view['searchSuggestions'] as any, 'handleSearchHistoryDebounce')
         .mockImplementation(() => {});
 
-      view['suggestionDropdown'] = {
+      view['searchSuggestions']['suggestionDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
-      view['optionsDropdown'] = {
+      view['searchSuggestions']['optionsDropdown'] = {
         isVisible: jest.fn().mockReturnValue(false),
       } as any;
       view['getSearchQuery'] = jest.fn().mockReturnValue('');
 
-      view['handleDropdownVisibilityChange'](false);
+      view['searchSuggestions']['handleDropdownVisibilityChange'](false);
 
       expect(handleDebounceSpy).not.toHaveBeenCalled();
       handleDebounceSpy.mockRestore();
@@ -685,16 +810,18 @@ describe('TaskListView', () => {
   describe('captureSearchToHistory', () => {
     it('should delegate to optionsDropdown.addToHistory', () => {
       const addToHistory = jest.fn();
-      view['optionsDropdown'] = { addToHistory } as any;
+      view['searchSuggestions']['optionsDropdown'] = { addToHistory } as any;
 
-      view['captureSearchToHistory']('search term');
+      view['searchSuggestions']['captureSearchToHistory']('search term');
 
       expect(addToHistory).toHaveBeenCalledWith('search term', false);
     });
 
     it('should not throw when optionsDropdown is null', () => {
-      view['optionsDropdown'] = null;
-      expect(() => view['captureSearchToHistory']('search term')).not.toThrow();
+      view['searchSuggestions']['optionsDropdown'] = null;
+      expect(() =>
+        view['searchSuggestions']['captureSearchToHistory']('search term'),
+      ).not.toThrow();
     });
   });
 
@@ -717,9 +844,305 @@ describe('TaskListView', () => {
       });
     });
 
+    it('keeps the coordinator when settings rebuild the config', () => {
+      const updateConfig = jest.fn();
+      const coordinator = { updateTaskDependency: jest.fn() };
+      view['taskContextMenu'] = { updateConfig } as any;
+      view['plugin'] = {
+        settings: {
+          weekStartsOn: 'Monday',
+          migrateToTodayState: 'MIGRATED',
+          enforceBlockedTasks: true,
+        },
+        taskEditor: {},
+        taskDependencyManager: {},
+        taskUpdateCoordinator: coordinator,
+      } as any;
+
+      view.updateContextMenuConfig();
+
+      expect(updateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskUpdateCoordinator: coordinator,
+          taskWriter: {},
+          dependencyManager: {},
+        }),
+      );
+    });
+
     it('should not throw when taskContextMenu is null', () => {
       view['taskContextMenu'] = null;
       expect(() => view.updateContextMenuConfig()).not.toThrow();
+    });
+  });
+
+  describe('task issues surface', () => {
+    function issue(overrides: Partial<DependencyIssue> = {}): DependencyIssue {
+      return {
+        code: 'missing-reference',
+        fingerprint: 'issue',
+        message: 'Dependency missing.',
+        sourceKey: 'test1.md:0',
+        ...overrides,
+      };
+    }
+
+    function managerWith(
+      issues: DependencyIssue[],
+      options: { validationReady?: boolean; ready?: boolean } = {},
+    ): Record<string, unknown> {
+      return {
+        getIssues: jest.fn(() => issues),
+        isValidationReady: jest.fn(() => options.validationReady ?? true),
+        getSnapshot: jest.fn(() => ({ ready: options.ready ?? true })),
+      };
+    }
+
+    function mountSurface(manager: Record<string, unknown>): void {
+      pluginMock.taskDependencyManager = manager;
+      if (!view.contentEl.isConnected) {
+        activeDocument.body.appendChild(view.contentEl);
+      }
+      view.contentEl.empty();
+      view['buildToolbar'](view.contentEl);
+      view['refreshIssuesSurface'](view.contentEl);
+    }
+
+    afterEach(() => {
+      view.contentEl.remove();
+    });
+
+    function getIndicator(): HTMLElement {
+      return view.contentEl.querySelector<HTMLElement>(
+        '.todoseq-issues-indicator',
+      )!;
+    }
+
+    function getPanel(): HTMLElement {
+      return view.contentEl.querySelector<HTMLElement>(
+        '.todoseq-issues-panel',
+      )!;
+    }
+
+    it('shows a quiet count and opens a source-linked panel', () => {
+      const property = issue({
+        kind: 'property',
+        fingerprint: 'property',
+        message: 'ID is declared twice.',
+      });
+      const dependency = issue({
+        fingerprint: 'dependency',
+        message: 'Dependency missing.',
+        sourceKey: 'test1.md:0',
+      });
+      mountSurface(managerWith([property, dependency]));
+
+      const indicator = getIndicator();
+      expect(indicator.hasClass('todoseq-hidden')).toBe(false);
+      expect(indicator.textContent).toContain('Issues');
+      expect(
+        indicator.querySelector('.todoseq-issues-count')?.textContent,
+      ).toBe('2');
+      expect(indicator.getAttribute('aria-label')).toBe('Show 2 issues');
+
+      indicator.click();
+
+      const panel = getPanel();
+      expect(panel.hasClass('todoseq-hidden')).toBe(false);
+      expect(panel.querySelector('.todoseq-issues-title')?.textContent).toBe(
+        'Task issues',
+      );
+      expect(panel.querySelector('.todoseq-issues-close')).not.toBeNull();
+
+      const rows = Array.from(
+        panel.querySelectorAll<HTMLElement>('.todoseq-issue-row'),
+      );
+      expect(rows).toHaveLength(2);
+      // Rows lead with the task they are about (plan 138).
+      expect(rows[0].querySelector('.todoseq-issue-task')?.textContent).toBe(
+        'Task 1',
+      );
+      expect(rows[0].textContent).toContain('Property problem');
+      expect(rows[0].textContent).toContain('ID is declared twice.');
+      expect(rows[1].textContent).toContain('Dependency problem');
+      // The aria-label leads with the task text; the location is the note
+      // name only — the full path:line moved to the tooltip.
+      const rowLabel = rows[0].getAttribute('aria-label') ?? '';
+      expect(rowLabel.startsWith('Task 1')).toBe(true);
+      expect(rowLabel).toContain('ID is declared twice.');
+      expect(rowLabel).toContain('Open test1');
+      expect(rowLabel).not.toContain('test1.md');
+
+      const close = panel.querySelector<HTMLElement>('.todoseq-issues-close')!;
+      close.click();
+      expect(panel.hasClass('todoseq-hidden')).toBe(true);
+      expect(document.activeElement).toBe(indicator);
+      expect(Notice).not.toHaveBeenCalled();
+    });
+
+    it('shows the note name in the row and the full path:line in the tooltip (plan 138)', () => {
+      const dependency = issue({
+        fingerprint: 'dependency-plan-138',
+        message: 'Dependency missing.',
+        sourceKey: 'test2.md:1',
+      });
+      mountSurface(managerWith([dependency]));
+      getIndicator().click();
+
+      const row = getPanel().querySelector<HTMLElement>('.todoseq-issue-row')!;
+      // Order: task text, then kind + note, then the message.
+      const order = Array.from(row.children).map((child) =>
+        child.className.toLowerCase(),
+      );
+      expect(order[0]).toContain('todoseq-issue-task');
+      expect(order[1]).toContain('todoseq-issue-meta');
+      expect(order[2]).toContain('todoseq-issue-message');
+
+      const source = row.querySelector<HTMLElement>('.todoseq-issue-source')!;
+      expect(source.textContent).toBe('test2');
+      expect(source.getAttribute('title')).toBe('test2.md:2');
+    });
+
+    it('shows an explanatory empty state and keeps the indicator hidden', async () => {
+      mountSurface(managerWith([]));
+      expect(getIndicator().hasClass('todoseq-hidden')).toBe(true);
+
+      await view.showTaskIssues();
+
+      expect(getPanel().textContent).toContain('No task issues.');
+      expect(getPanel().textContent).toContain('Invalid properties');
+      expect(Notice).not.toHaveBeenCalled();
+    });
+
+    it('shows the checking state while validation is not ready', async () => {
+      mountSurface(managerWith([], { validationReady: false }));
+
+      await view.showTaskIssues();
+
+      expect(getPanel().textContent).toContain('Checking task diagnostics…');
+    });
+
+    it('restores focus when an open panel is refreshed', async () => {
+      mountSurface(managerWith([issue()]));
+      getIndicator().click();
+      const close = getPanel().querySelector<HTMLElement>(
+        '.todoseq-issues-close',
+      )!;
+      close.focus();
+
+      view['refreshIssuesSurface'](view.contentEl);
+
+      expect(document.activeElement).toBe(getPanel());
+    });
+  });
+
+  describe('toolbar interaction (plan 161)', () => {
+    beforeEach(() => {
+      pluginMock.taskDependencyManager = {
+        getIssues: jest.fn(() => []),
+        isValidationReady: jest.fn(() => true),
+        getSnapshot: jest.fn(() => ({ ready: true })),
+      };
+      if (!view.contentEl.isConnected) {
+        activeDocument.body.appendChild(view.contentEl);
+      }
+      view.contentEl.empty();
+      view['buildToolbar'](view.contentEl);
+      jest
+        .spyOn(
+          view as unknown as { refreshVisibleList: jest.Mock },
+          'refreshVisibleList',
+        )
+        .mockResolvedValue(undefined);
+    });
+
+    afterEach(() => {
+      view.contentEl.remove();
+    });
+
+    it('persists the sort method when the sort dropdown changes', () => {
+      const select = view.contentEl.querySelector<HTMLSelectElement>(
+        '.search-results-info select[aria-label="Sort tasks by"]',
+      );
+      expect(select).not.toBeNull();
+
+      select!.value = 'sortByPriority';
+      select!.dispatchEvent(new Event('change', { bubbles: true }));
+
+      expect(view.contentEl.getAttribute('data-sort-method')).toBe(
+        'sortByPriority',
+      );
+    });
+
+    it('persists the view mode when the completed-tasks dropdown changes', () => {
+      const dropdown = view.contentEl.querySelector<HTMLSelectElement>(
+        '#completed-tasks-dropdown',
+      );
+      expect(dropdown).not.toBeNull();
+
+      dropdown!.value = 'hideCompleted';
+      dropdown!.dispatchEvent(new Event('change', { bubbles: true }));
+
+      expect(view.contentEl.getAttribute('data-view-mode')).toBe(
+        'hideCompleted',
+      );
+    });
+
+    describe('mobile search key', () => {
+      let originalIsMobile: boolean;
+
+      const searchInput = (): HTMLInputElement =>
+        view.contentEl.querySelector<HTMLInputElement>(
+          'input[aria-label="Search tasks"]',
+        )!;
+
+      beforeEach(() => {
+        originalIsMobile = Platform.isMobile;
+        (Platform as { isMobile: boolean }).isMobile = true;
+        jest
+          .spyOn(view['searchSuggestions'], 'captureSearchToHistory')
+          .mockImplementation(() => {});
+      });
+
+      afterEach(() => {
+        (Platform as { isMobile: boolean }).isMobile = originalIsMobile;
+      });
+
+      it('dismisses the keyboard on Enter to confirm the search', () => {
+        const input = searchInput();
+        input.focus();
+
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+
+        expect(activeDocument.activeElement).not.toBe(input);
+      });
+
+      it('keeps focus when Enter is selecting from a dropdown', () => {
+        view['searchSuggestions']['suggestionDropdown'] = {
+          isVisible: () => true,
+        } as any;
+        const input = searchInput();
+        input.focus();
+
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+
+        expect(activeDocument.activeElement).toBe(input);
+        view['searchSuggestions']['suggestionDropdown'] = null;
+      });
+
+      it('dismisses the keyboard on the Android search event', () => {
+        const input = searchInput();
+        input.value = 'groceries';
+        input.focus();
+
+        input.dispatchEvent(new Event('search'));
+
+        expect(activeDocument.activeElement).not.toBe(input);
+      });
     });
   });
 
@@ -730,19 +1153,24 @@ describe('TaskListView', () => {
       const handler = jest.fn();
       const unsubscribeMock = jest.fn();
       view['_searchKeyHandler'] = handler;
-      view['searchHistoryDebounceTimer'] = 100 as unknown as number;
-      view['searchRefreshDebounceTimer'] = 200 as unknown as number;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] =
+        100 as unknown as number;
+      view['toolbar']['searchRefreshDebounceTimer'] = 200 as unknown as number;
       view['taskRefreshTimeout'] = 300 as unknown as number;
       view['unsubscribeFromStateManager'] = unsubscribeMock;
       view['resizeObserver'] = { disconnect: jest.fn() } as any;
-      view['sentinelObserver'] = { disconnect: jest.fn() } as any;
+      view['renderer']['sentinelObserver'] = { disconnect: jest.fn() } as any;
       view['scrollEventListener'] = jest.fn();
-      view['lazyLoadScrollHandler'] = jest.fn();
+      view['renderer']['lazyLoadScrollHandler'] = jest.fn();
       view['taskListContainer'] = activeDocument.createElement('div');
-      view['taskElementCache'] = { clear: jest.fn() } as any;
-      view['renderQueue'] = { clear: jest.fn() } as any;
-      view['optionsDropdown'] = { cleanup: jest.fn() } as any;
-      view['suggestionDropdown'] = { cleanup: jest.fn() } as any;
+      view['renderer']['taskElementCache'] = { clear: jest.fn() } as any;
+      view['renderer']['renderQueue'] = { clear: jest.fn() } as any;
+      view['searchSuggestions']['optionsDropdown'] = {
+        cleanup: jest.fn(),
+      } as any;
+      view['searchSuggestions']['suggestionDropdown'] = {
+        cleanup: jest.fn(),
+      } as any;
       view['taskContextMenu'] = { cleanup: jest.fn() } as any;
       view['taskDragDropHandler'] = { destroy: jest.fn() } as any;
 
@@ -751,8 +1179,8 @@ describe('TaskListView', () => {
       expect(removeEventListenerSpy).toHaveBeenCalledWith('keydown', handler);
       expect(view['_searchKeyHandler']).toBeUndefined();
       expect(unsubscribeMock).toHaveBeenCalled();
-      expect(view['optionsDropdown']).toBeNull();
-      expect(view['suggestionDropdown']).toBeNull();
+      expect(view['searchSuggestions']['optionsDropdown']).toBeNull();
+      expect(view['searchSuggestions']['suggestionDropdown']).toBeNull();
       expect(view['taskDragDropHandler']).toBeNull();
 
       removeEventListenerSpy.mockRestore();
@@ -760,21 +1188,21 @@ describe('TaskListView', () => {
 
     it('should handle null cleanup gracefully', async () => {
       view['_searchKeyHandler'] = undefined;
-      view['searchHistoryDebounceTimer'] = null;
-      view['searchRefreshDebounceTimer'] = null;
+      view['searchSuggestions']['searchHistoryDebounceTimer'] = null;
+      view['toolbar']['searchRefreshDebounceTimer'] = null;
       view['taskRefreshTimeout'] = null;
       view['unsubscribeFromStateManager'] = null;
       view['resizeObserver'] = null;
-      view['sentinelObserver'] = null;
+      view['renderer']['sentinelObserver'] = null;
       view['scrollEventListener'] = null;
-      view['lazyLoadScrollHandler'] = null;
+      view['renderer']['lazyLoadScrollHandler'] = null;
       view['taskListContainer'] = null;
-      view['optionsDropdown'] = null;
-      view['suggestionDropdown'] = null;
+      view['searchSuggestions']['optionsDropdown'] = null;
+      view['searchSuggestions']['suggestionDropdown'] = null;
       view['taskContextMenu'] = null;
       view['taskDragDropHandler'] = null;
-      view['taskElementCache'] = { clear: jest.fn() } as any;
-      view['renderQueue'] = { clear: jest.fn() } as any;
+      view['renderer']['taskElementCache'] = { clear: jest.fn() } as any;
+      view['renderer']['renderQueue'] = { clear: jest.fn() } as any;
 
       await expect(view.onClose()).resolves.not.toThrow();
     });
@@ -784,8 +1212,12 @@ describe('TaskListView', () => {
     it('should update suggestion and options dropdown task references', () => {
       const updateTasks1 = jest.fn();
       const updateTasks2 = jest.fn();
-      view['optionsDropdown'] = { updateTasks: updateTasks1 } as any;
-      view['suggestionDropdown'] = { updateTasks: updateTasks2 } as any;
+      view['searchSuggestions']['optionsDropdown'] = {
+        updateTasks: updateTasks1,
+      } as any;
+      view['searchSuggestions']['suggestionDropdown'] = {
+        updateTasks: updateTasks2,
+      } as any;
 
       const newTasks = [createBaseTask({ text: 'Updated task' })];
       view.updateTasks(newTasks);
@@ -796,8 +1228,8 @@ describe('TaskListView', () => {
     });
 
     it('should handle null dropdowns gracefully', () => {
-      view['optionsDropdown'] = null;
-      view['suggestionDropdown'] = null;
+      view['searchSuggestions']['optionsDropdown'] = null;
+      view['searchSuggestions']['suggestionDropdown'] = null;
 
       const newTasks = [createBaseTask({ text: 'Updated task' })];
       expect(() => view.updateTasks(newTasks)).not.toThrow();
@@ -1234,47 +1666,47 @@ describe('TaskListView', () => {
 
     it('adds main-tab treatment when a sidebar leaf is moved into the main area', () => {
       withWorkspace(mainRoot);
-      view['isInMainTab'] = false;
+      view['mainTab']['isInMainTab'] = false;
       view['contentEl']?.removeClass('todoseq-is-main-tab');
 
       view['refreshMainTabState']();
 
-      expect(view['isInMainTab']).toBe(true);
+      expect(view['mainTab']['isInMainTab']).toBe(true);
       expect(view['contentEl']?.hasClass('todoseq-is-main-tab')).toBe(true);
     });
 
     it('drops main-tab treatment when the leaf is moved back to a sidebar', () => {
       withWorkspace(sidebarRoot);
-      view['isInMainTab'] = true;
+      view['mainTab']['isInMainTab'] = true;
       view['contentEl']?.addClass('todoseq-is-main-tab');
-      view['backgroundContextMenuHandler'] = () => {};
+      view['mainTab']['backgroundContextMenuHandler'] = () => {};
 
       view['refreshMainTabState']();
 
-      expect(view['isInMainTab']).toBe(false);
+      expect(view['mainTab']['isInMainTab']).toBe(false);
       expect(view['contentEl']?.hasClass('todoseq-is-main-tab')).toBe(false);
       // The context-menu listener stays registered so the view keeps working
       // if the leaf is moved back to the main area again.
-      expect(view['backgroundContextMenuHandler']).not.toBeNull();
+      expect(view['mainTab']['backgroundContextMenuHandler']).not.toBeNull();
     });
 
     it('is a no-op for a view that never left the sidebar', () => {
       const { on } = withWorkspace(sidebarRoot);
-      view['isInMainTab'] = false;
+      view['mainTab']['isInMainTab'] = false;
       view['contentEl']?.removeClass('todoseq-is-main-tab');
 
       view['refreshMainTabState']();
 
-      expect(view['isInMainTab']).toBe(false);
+      expect(view['mainTab']['isInMainTab']).toBe(false);
       expect(view['contentEl']?.hasClass('todoseq-is-main-tab')).toBe(false);
       expect(on).not.toHaveBeenCalled();
     });
 
     it('registers layout listeners the first time the view reaches a main tab', () => {
       const { on } = withWorkspace(mainRoot);
-      view['isInMainTab'] = false;
-      view['layoutChangeObserver'] = null;
-      view['activeLeafObserver'] = null;
+      view['mainTab']['isInMainTab'] = false;
+      view['mainTab']['layoutChangeObserver'] = null;
+      view['mainTab']['activeLeafObserver'] = null;
 
       view['refreshMainTabState']();
 
@@ -1293,12 +1725,12 @@ describe('TaskListView', () => {
           throw new Error('no root');
         },
       };
-      view['isInMainTab'] = true;
+      view['mainTab']['isInMainTab'] = true;
       view['contentEl']?.addClass('todoseq-is-main-tab');
 
       view['refreshMainTabState']();
 
-      expect(view['isInMainTab']).toBe(false);
+      expect(view['mainTab']['isInMainTab']).toBe(false);
       expect(view['contentEl']?.hasClass('todoseq-is-main-tab')).toBe(false);
     });
   });
@@ -1315,10 +1747,10 @@ describe('TaskListView', () => {
       const remove = jest.spyOn(contentEl, 'removeEventListener');
 
       view['setupBackgroundContextMenu']();
-      const first = view['backgroundContextMenuHandler'];
+      const first = view['mainTab']['backgroundContextMenuHandler'];
 
       view['setupBackgroundContextMenu']();
-      const second = view['backgroundContextMenuHandler'];
+      const second = view['mainTab']['backgroundContextMenuHandler'];
 
       expect(second).not.toBe(first);
       // The handler from the first registration must be the one removed.
@@ -1349,7 +1781,295 @@ describe('TaskListView', () => {
       view['setupBackgroundContextMenu']();
       view['setupBackgroundContextMenu']();
 
-      expect(registered).toEqual([view['backgroundContextMenuHandler']]);
+      expect(registered).toEqual([
+        view['mainTab']['backgroundContextMenuHandler'],
+      ]);
     });
+  });
+});
+
+describe('task list lazy rows and search completion', () => {
+  interface SearchModuleMock {
+    filterTasks?: jest.Mock;
+    evaluate: jest.Mock;
+    getError: jest.Mock;
+  }
+
+  interface Deferred<T> {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (reason: unknown) => void;
+  }
+
+  const searchMock = Search as unknown as SearchModuleMock;
+
+  function tick(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function makeTasks(count: number): Task[] {
+    return Array.from({ length: count }, (_, index) =>
+      createBaseTask({
+        path: `note${index}.md`,
+        line: 0,
+        text: `Task ${index}`,
+        rawText: `TODO Task ${index}`,
+      }),
+    );
+  }
+
+  function createViewInstance(tasks: Task[]): TaskListView {
+    const taskStateManager = {
+      getTasks: () => tasks,
+      subscribe: jest.fn().mockReturnValue(jest.fn()),
+      findTaskByPathAndLine: jest.fn(),
+      getKeywordManager: jest.fn().mockReturnValue({}),
+    };
+    const plugin = {
+      settings: createBaseSettings(),
+      saveSettings: jest.fn().mockResolvedValue(undefined),
+      app: {
+        workspace: { getLeavesOfType: jest.fn().mockReturnValue([]) },
+        vault: { getAbstractFileByPath: jest.fn().mockReturnValue(null) },
+      },
+      taskUpdateCoordinator: {
+        updateTaskState: jest.fn().mockResolvedValue(undefined),
+      },
+      keywordManager: {},
+      taskStateManager,
+      propertySearchEngine: null,
+    };
+    const view = new TaskListView(
+      {} as never,
+      taskStateManager as never,
+      'showAll' as TaskListViewMode,
+      plugin as never,
+      {} as never,
+    );
+    view.updateTasks(tasks);
+    return view;
+  }
+
+  function mount(view: TaskListView): {
+    listContainer: HTMLElement;
+    countEl: HTMLElement;
+  } {
+    const container = view['contentEl'];
+    activeDocument.body.appendChild(container);
+    const listContainer = activeDocument.createElement('div');
+    listContainer.className = 'todoseq-task-list-container';
+    container.appendChild(listContainer);
+    view['taskListContainer'] = listContainer;
+    const countEl = activeDocument.createElement('div');
+    countEl.className = 'search-results-result-count';
+    container.appendChild(countEl);
+    return { listContainer, countEl };
+  }
+
+  function taskRows(listContainer: HTMLElement): HTMLElement[] {
+    return Array.from(
+      listContainer.querySelectorAll('li.todoseq-task-item'),
+    ) as HTMLElement[];
+  }
+
+  afterEach(() => {
+    delete searchMock.filterTasks;
+    jest.clearAllMocks();
+  });
+
+  it('patches a cached row beyond the first batch before showing it again', async () => {
+    const tasks = makeTasks(60);
+    const view = createViewInstance(tasks);
+    const { listContainer } = mount(view);
+
+    await view.refreshVisibleList();
+    await view['loadMoreTasks']();
+    expect(taskRows(listContainer)).toHaveLength(60);
+
+    // The edited task is beyond the first batch: its cached element was
+    // detached by this refresh but is reused when the user scrolls again.
+    const edited = tasks.map((task, index) =>
+      index === 55
+        ? createBaseTask({
+            path: task.path,
+            line: 0,
+            text: 'Edited task 55',
+            rawText: 'TODO Edited task 55',
+          })
+        : task,
+    );
+    view.updateTasks(edited);
+    await view.refreshVisibleList();
+    await view['loadMoreTasks']();
+
+    const row = listContainer.querySelector('li[data-path="note55.md"]');
+    expect(row?.textContent).toBe('Edited task 55');
+    expect(row?.getAttribute('data-raw-text')).toBe('TODO Edited task 55');
+  });
+
+  it('resets pagination on a zero-result query so an old scroll load appends nothing', async () => {
+    const tasks = makeTasks(60);
+    const view = createViewInstance(tasks);
+    const { listContainer } = mount(view);
+    await view.refreshVisibleList();
+
+    searchMock.filterTasks = jest.fn().mockResolvedValue([]);
+    view['setSearchQuery']('nothing-matches');
+    await view.refreshVisibleList();
+    expect(taskRows(listContainer)).toHaveLength(0);
+
+    // A scroll callback captured before the empty query must not append the
+    // previous query's second batch under the empty-state message.
+    await view['loadMoreTasks']();
+
+    expect(taskRows(listContainer)).toHaveLength(0);
+    expect(
+      listContainer.querySelectorAll('ul.todoseq-task-list li'),
+    ).toHaveLength(0);
+  });
+
+  it('keeps the newest rows, count and error when an older search settles late', async () => {
+    const tasks = makeTasks(60);
+    const view = createViewInstance(tasks);
+    const { listContainer, countEl } = mount(view);
+    await view.refreshVisibleList();
+
+    const older = deferred<Task[]>();
+    const newer = deferred<Task[]>();
+    searchMock.filterTasks = jest
+      .fn()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+
+    view['setSearchQuery']('older');
+    const olderRefresh = view.refreshVisibleList();
+    await tick();
+    view['setSearchQuery']('newer');
+    const newerRefresh = view.refreshVisibleList();
+    await tick();
+
+    newer.resolve(tasks.slice(0, 2));
+    await newerRefresh;
+    older.resolve([]);
+    await olderRefresh;
+
+    expect(taskRows(listContainer)).toHaveLength(2);
+    expect(taskRows(listContainer)[0].textContent).toBe('Task 0');
+    expect(countEl.textContent).toBe('2 of 60 tasks');
+    expect(
+      view['contentEl'].querySelector('.search-error-container'),
+    ).toBeNull();
+  });
+
+  it('does not let an older rejected search replace a newer result', async () => {
+    const tasks = makeTasks(60);
+    const view = createViewInstance(tasks);
+    const { listContainer, countEl } = mount(view);
+    await view.refreshVisibleList();
+
+    const older = deferred<Task[]>();
+    const newer = deferred<Task[]>();
+    searchMock.filterTasks = jest
+      .fn()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+
+    view['setSearchQuery']('older');
+    const olderRefresh = view.refreshVisibleList();
+    await tick();
+    view['setSearchQuery']('newer');
+    const newerRefresh = view.refreshVisibleList();
+    await tick();
+
+    newer.resolve(tasks.slice(0, 3));
+    await newerRefresh;
+    older.reject(new Error('bad query'));
+    await olderRefresh;
+
+    expect(taskRows(listContainer)).toHaveLength(3);
+    expect(countEl.textContent).toBe('3 of 60 tasks');
+    expect(
+      view['contentEl'].querySelector('.search-error-container'),
+    ).toBeNull();
+  });
+
+  it('mutates nothing when a search settles after the view closed', async () => {
+    const tasks = makeTasks(2);
+    const view = createViewInstance(tasks);
+    const { listContainer, countEl } = mount(view);
+    await view.refreshVisibleList();
+    expect(taskRows(listContainer)).toHaveLength(2);
+
+    const pending = deferred<Task[]>();
+    searchMock.filterTasks = jest.fn().mockReturnValue(pending.promise);
+    view['setSearchQuery']('slow query');
+    const refresh = view.refreshVisibleList();
+    await tick();
+
+    await view.onClose();
+    pending.resolve([]);
+    await refresh;
+
+    expect(taskRows(listContainer)).toHaveLength(2);
+    expect(countEl.textContent).toBe('2 of 2 tasks');
+    expect(view['contentEl'].querySelector('.todoseq-empty-state')).toBeNull();
+  });
+
+  it('fallback search ignores trailing block anchors in task text', async () => {
+    const anchored = createBaseTask({
+      path: 'notes/test.ts',
+      line: 0,
+      rawText: '// TODO #3dprinting reinstall [[Klipper]] ^todoseq-d7cea537',
+      text: '#3dprinting reinstall [[Klipper]] ^todoseq-d7cea537',
+    });
+    const plain = createBaseTask({
+      path: 'notes/other.md',
+      line: 0,
+      rawText: 'TODO plain task',
+      text: 'plain task',
+    });
+    const view = createViewInstance([anchored, plain]);
+    const { listContainer } = mount(view);
+    await view.refreshVisibleList();
+
+    searchMock.filterTasks = jest
+      .fn()
+      .mockRejectedValue(new Error('bad query'));
+    view['setSearchQuery']('todoseq');
+    await view.refreshVisibleList();
+
+    expect(taskRows(listContainer)).toHaveLength(0);
+  });
+
+  it('does not show a closed view a late search failure', async () => {
+    const tasks = makeTasks(2);
+    const view = createViewInstance(tasks);
+    const { countEl } = mount(view);
+    await view.refreshVisibleList();
+
+    const pending = deferred<Task[]>();
+    searchMock.filterTasks = jest.fn().mockReturnValue(pending.promise);
+    view['setSearchQuery']('slow query');
+    const refresh = view.refreshVisibleList();
+    await tick();
+
+    await view.onClose();
+    pending.reject(new Error('bad query'));
+    await refresh;
+
+    expect(
+      view['contentEl'].querySelector('.search-error-container'),
+    ).toBeNull();
+    expect(countEl.textContent).toBe('2 of 2 tasks');
   });
 });

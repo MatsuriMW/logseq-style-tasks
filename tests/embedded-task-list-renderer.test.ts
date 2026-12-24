@@ -7,6 +7,7 @@ import { installObsidianDomMocks } from './helpers/obsidian-dom-mock';
 import { createBaseSettings, createBaseTask } from './helpers/test-helper';
 import { TodoseqParameters } from '../src/view/embedded-task-list/code-block-parser';
 import { DateRepeatInfo, WarningPeriodInfo } from '../src/types/task';
+import { Notice, TFile } from 'obsidian';
 
 describe('EmbeddedTaskListRenderer', () => {
   let renderer: any;
@@ -119,11 +120,9 @@ describe('EmbeddedTaskListRenderer', () => {
         .mockReturnValue(true);
 
       const container = document.createElement('div');
-      renderer.renderEmptyState(container);
+      renderer.renderEmptyState(container, false);
 
-      const title = container.querySelector(
-        '.todoseq-embedded-task-list-empty-title',
-      );
+      const title = container.querySelector('.todoseq-empty-state-title');
       expect(title?.textContent).toBe('Scanning vault...');
     });
 
@@ -134,15 +133,13 @@ describe('EmbeddedTaskListRenderer', () => {
       renderer.plugin.vaultScanner.getTasks = jest.fn().mockReturnValue([]);
 
       const container = document.createElement('div');
-      renderer.renderEmptyState(container);
+      renderer.renderEmptyState(container, false);
 
-      const title = container.querySelector(
-        '.todoseq-embedded-task-list-empty-title',
-      );
+      const title = container.querySelector('.todoseq-empty-state-title');
       expect(title?.textContent).toBe('Loading tasks...');
     });
 
-    it('shows no tasks found when vault scan is complete', () => {
+    it('shows the shared filter copy when the scan is complete and no query is active', () => {
       renderer.plugin.vaultScanner.shouldShowScanningMessage = jest
         .fn()
         .mockReturnValue(false);
@@ -151,12 +148,29 @@ describe('EmbeddedTaskListRenderer', () => {
         .mockReturnValue([createBaseTask()]);
 
       const container = document.createElement('div');
-      renderer.renderEmptyState(container);
+      renderer.renderEmptyState(container, false);
 
-      const title = container.querySelector(
-        '.todoseq-embedded-task-list-empty-title',
+      const title = container.querySelector('.todoseq-empty-state-title');
+      expect(title?.textContent).toBe('No matching tasks');
+      const subtitle = container.querySelector('.todoseq-empty-state-subtitle');
+      expect(subtitle?.textContent).toBe('No tasks match the current filter.');
+    });
+
+    it('shows the query-narrowed copy when a search is active', () => {
+      renderer.plugin.vaultScanner.shouldShowScanningMessage = jest
+        .fn()
+        .mockReturnValue(false);
+      renderer.plugin.vaultScanner.getTasks = jest
+        .fn()
+        .mockReturnValue([createBaseTask()]);
+
+      const container = document.createElement('div');
+      renderer.renderEmptyState(container, true);
+
+      const subtitle = container.querySelector('.todoseq-empty-state-subtitle');
+      expect(subtitle?.textContent).toBe(
+        'Try clearing the search or changing view filters to see more tasks.',
       );
-      expect(title?.textContent).toBe('No tasks found');
     });
   });
 
@@ -548,9 +562,7 @@ describe('EmbeddedTaskListRenderer', () => {
 
       renderer.renderTaskList(container, [], params, 0, false, toggle, 'id-1');
 
-      expect(
-        container.querySelector('.todoseq-embedded-task-list-empty'),
-      ).toBeTruthy();
+      expect(container.querySelector('.todoseq-empty-state')).toBeTruthy();
     });
 
     it('renders truncated indicator when limit exceeded', () => {
@@ -775,9 +787,7 @@ describe('EmbeddedTaskListRenderer', () => {
 
       renderer.renderTaskList(container, [], params);
 
-      expect(
-        container.querySelector('.todoseq-embedded-task-list-empty'),
-      ).toBeTruthy();
+      expect(container.querySelector('.todoseq-empty-state')).toBeTruthy();
     });
   });
 
@@ -793,6 +803,10 @@ describe('EmbeddedTaskListRenderer', () => {
       expect(mockUpdateConfig).toHaveBeenCalledWith({
         weekStartsOn: 'Monday',
         migrateToTodayState: 'MIGRATED',
+        enforceBlockedTasks: true,
+        taskUpdateCoordinator: expect.anything(),
+        taskWriter: undefined,
+        dependencyManager: undefined,
       });
     });
 
@@ -935,6 +949,71 @@ describe('EmbeddedTaskListRenderer', () => {
       ).todoSeqPlugin.taskUpdateCoordinator;
       expect(windowCoord.updateTaskPriority).not.toHaveBeenCalled();
       errSpy.mockRestore();
+    });
+  });
+
+  describe('page transfer context menu actions', () => {
+    const makeTargetFile = (): TFile => {
+      const file = new TFile();
+      file.path = 'Projects/Target.md';
+      file.basename = 'Target';
+      return file;
+    };
+
+    it('wires copy, move and migrate to page callbacks', () => {
+      const callbacks = (renderer as any).taskContextMenu.callbacks;
+      expect(callbacks.onCopyTaskToPage).toEqual(expect.any(Function));
+      expect(callbacks.onMoveTaskToPage).toEqual(expect.any(Function));
+      expect(callbacks.onMigrateTaskToPage).toEqual(expect.any(Function));
+    });
+
+    it.each([
+      ['onCopyTaskToPage', 'copy'],
+      ['onMoveTaskToPage', 'move'],
+      ['onMigrateTaskToPage', 'migrate'],
+    ] as const)('%s transfers the task as %s', async (callbackName, action) => {
+      const transferTask = jest.fn().mockResolvedValue({ status: 'success' });
+      renderer.plugin.taskEditor = { transferTask };
+      const task = createBaseTask();
+      const file = makeTargetFile();
+
+      const callbacks = (renderer as any).taskContextMenu.callbacks;
+      await callbacks[callbackName](task, file);
+
+      expect(transferTask).toHaveBeenCalledWith(task, file, action);
+    });
+
+    it('reports the destination note when the task is already there', async () => {
+      const transferTask = jest
+        .fn()
+        .mockResolvedValue({ status: 'already-there' });
+      renderer.plugin.taskEditor = { transferTask };
+      const notices: Array<{ message: string }> = [];
+      (Notice as any).instances = notices;
+      try {
+        const callbacks = (renderer as any).taskContextMenu.callbacks;
+        await callbacks.onMoveTaskToPage(createBaseTask(), makeTargetFile());
+        expect(notices.map((notice) => notice.message)).toContain(
+          'Task is already in this note',
+        );
+      } finally {
+        (Notice as any).instances = undefined;
+      }
+    });
+
+    it('reports a failed write when no task writer is available', async () => {
+      renderer.plugin.taskEditor = null;
+      const notices: Array<{ message: string }> = [];
+      (Notice as any).instances = notices;
+      try {
+        const callbacks = (renderer as any).taskContextMenu.callbacks;
+        await callbacks.onCopyTaskToPage(createBaseTask(), makeTargetFile());
+        expect(notices.map((notice) => notice.message)).toContain(
+          'Failed to write task',
+        );
+      } finally {
+        (Notice as any).instances = undefined;
+      }
     });
   });
 

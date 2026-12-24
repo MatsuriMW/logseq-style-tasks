@@ -1,6 +1,6 @@
 # Experimental Features
 
-This page documents experimental features in TODOseq. These features are provided for advanced users who want to try cutting-edge functionality, but they come with important caveats.
+Experimental features are for trying new behaviour early. They are not fully polished and can change or disappear in a later version.
 
 ## ⚠️ Important Disclaimer
 
@@ -11,19 +11,20 @@ This page documents experimental features in TODOseq. These features are provide
 - Be changed significantly or removed entirely in future versions
 - Receive limited or no support
 
-Experimental features are provided as-is for users who want to test new capabilities. If you encounter issues with an experimental feature, you can disable it in settings to restore normal operation.
+If one causes trouble, turn it off in settings to return to normal.
 
 ## Org-Mode Support
 
-Org-mode support allows TODOseq to parse tasks from Org-mode files (`.org` extension), enabling you to use your existing Org-mode workflow within Obsidian.
+TODOseq can read tasks from Org files (`.org`), so an existing Org workflow keeps working in Obsidian.
 
 ### What It Does
 
 When enabled, TODOseq will:
 
-- Scan all `.org` files in your vault for tasks
+- Scan all `.org` files in your vault for tasks, and refresh them live when the file is edited, created, deleted or renamed (attachments and unsupported formats stay ignored)
 - Extract tasks from Org-mode headlines with state keywords
 - Display Org-mode tasks alongside Markdown tasks in the Task List
+- Change an org task's state from the Task List — the headline keyword is rewritten in place, keeping the space between the heading stars and the keyword (`* TODO task` becomes `* DONE task`, and cycling a completed task past its completed state clears the keyword: `* task`)
 - Support Org-mode priorities, scheduled dates, and deadline dates
 
 ### How to Enable
@@ -33,7 +34,7 @@ When enabled, TODOseq will:
 3. Scroll to the "Experimental features" section
 4. Enable "Detect tasks in org mode files"
 
-Once enabled, `.org` files will be automatically included in vault scans.
+`.org` files are then included in vault scans.
 
 ### Supported Syntax
 
@@ -72,6 +73,22 @@ TODOseq recognizes standard Org-mode task syntax:
   CLOSED: [2026-02-10 Mon]
 ```
 
+**Property Drawers:**
+
+```org
+* TODO Write the research paper
+  :PROPERTIES:
+  :ID: paper-01
+  :BLOCKER: data-02
+  :END:
+```
+
+TODOseq reads `ID`, `BLOCKER`, `ARCHIVED_BLOCKER`, `ORDERED` and `NOBLOCKING`; other properties are preserved in the file and left uninterpreted. Org files use IDs for dependency references, with local `BLOCKER: previous-sibling` as an explicit relation. See [Task IDs and Anchors](task-ids.md) for the general use of IDs and anchors, and [Task Dependencies](task-dependencies.md) for syntax, Markdown block-link support and the optional hierarchy/checkbox settings. The same drawer syntax in a Markdown note also supports [Obsidian's native editor folding](task-dependencies.md#declaring-properties).
+
+Closed property drawers can also be collapsed in Reading view. Every task-owned property block, including empty and unclosed blocks, can be hidden with the **Hide task properties in Reading view** setting without changing the note.
+
+Org checkbox dependencies stay entry-local and stop at the next headline. Markdown checkbox dependencies cover the bounded task subtree instead, so the same visual nesting can produce different reasons across the two formats. This difference is intentional and both checkbox settings are off by default.
+
 ### Supported Keywords
 
 All default TODOseq keywords are recognized in Org-mode files:
@@ -94,7 +111,7 @@ The following limitations apply to Org-mode support:
 
 - **Editor styling not supported**: Tasks in `.org` files will not have keyword formatting, priority badges, or date decorations in the editor view
 - **Reader view styling not supported**: Org-mode tasks are not visually enhanced in the reader/preview view
-- **Vault scanning only**: Tasks are detected during vault scans and appear in the Task List, but in-editor interactions are limited
+- **Task List for interactions**: state changes happen from the Task List, not the editor — org files get no in-editor affordances for tasks
 - **Checkbox synchronization not available**: Org-mode uses headlines, not checkboxes, so checkbox state synchronization does not apply
 - **File must have `.org` extension**: Files must use the `.org` extension to be parsed as Org-mode
 
@@ -127,7 +144,7 @@ If you encounter issues with Org-mode support, please report them on the [GitHub
 
 ## Checkbox Theming
 
-Checkbox theming allows TODOseq to display special checkbox markers in the markdown editor and task lists based on the active Obsidian theme styling to indicate task state visually.
+With a theme that styles checkboxes, TODOseq can show task state in the checkbox marker itself.
 
 ### What It Does
 
@@ -182,7 +199,7 @@ The following limitations apply to checkbox theming:
 
 ## Code File Comment Scanning
 
-Code file comment scanning allows TODOseq to detect tasks from TODO-style comments in programming language files across your vault.
+TODOseq can read tasks from TODO-style comments in source files.
 
 ### What It Does
 
@@ -202,7 +219,7 @@ When enabled, TODOseq will:
 3. Scroll to the "Experimental features" section
 4. Enable "Scan code files for comments"
 
-Once enabled, code files will be automatically included in vault scans.
+Code files are then included in vault scans.
 
 ### Supported File Types
 
@@ -308,3 +325,7 @@ If you encounter issues with code file scanning, please report them on the [GitH
 - Expected behavior
 - Actual behavior
 - Whether the issue persists after disabling and re-enabling the feature
+
+## Dates and code-comment tasks
+
+Code-comment tasks do not receive automatic date lines. Completing a task in a code comment changes only the keyword, because a bare `CLOSED:` or `STARTED:` line inside source code would become executable text; the same applies to direct date actions on those tasks, which leave the file unchanged.

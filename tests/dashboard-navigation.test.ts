@@ -47,6 +47,10 @@ jest.mock('@codemirror/view', () => ({
   EditorView: jest.fn(),
 }));
 
+jest.mock('@codemirror/language', () => ({
+  foldService: { of: jest.fn().mockReturnValue([]) },
+}));
+
 jest.mock('../src/view/editor-extensions/task-formatting', () => ({
   taskKeywordPlugin: jest.fn().mockReturnValue([]),
 }));
@@ -95,7 +99,9 @@ describe('TaskListView.applyQueryAndRefresh', () => {
     const refreshVisibleList = jest.fn().mockResolvedValue(undefined);
 
     Object.defineProperty(view, 'contentEl', { value: contentEl });
-    Object.defineProperty(view, 'searchInputEl', { value: input });
+    Object.defineProperty(view, 'toolbar', {
+      value: { getSearchInput: () => input },
+    });
     Object.defineProperty(view, 'updateSaveSearchBtnVisibility', {
       value: updateSaveSearchBtnVisibility,
     });
@@ -121,7 +127,10 @@ describe('TaskListView.applyQueryAndRefresh', () => {
     const view = makeBareView();
     const contentEl = withObsidianAttrs(document.createElement('div'));
     Object.defineProperty(view, 'contentEl', { value: contentEl });
-    // searchInputEl stays unset (view never opened its toolbar)
+    // The toolbar input stays unset (view never opened its toolbar)
+    Object.defineProperty(view, 'toolbar', {
+      value: { getSearchInput: () => null },
+    });
     const updateSaveSearchBtnVisibility = jest.fn();
     Object.defineProperty(view, 'updateSaveSearchBtnVisibility', {
       value: updateSaveSearchBtnVisibility,

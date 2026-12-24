@@ -1,18 +1,18 @@
 # Warning Periods
 
-Warning periods control **when** a task becomes visible in the task list relative to its SCHEDULED or DEADLINE date. Instead of appearing exactly on the scheduled date or the deadline, a warning period shifts the task's visibility forward or backward in time — giving you advance notice for deadlines or delaying the appearance of scheduled tasks.
+A warning period changes when a task becomes visible in the Task List relative to its SCHEDULED or DEADLINE date. A deadline can appear early; a scheduled task can appear late.
 
-This feature is inspired by [Org Mode's warning period mechanism](https://orgmode.org/manual/Deadlines-and-Scheduling.html) for DEADLINE and SCHEDULED timestamps. In Org Mode, a deadline with `-5d` triggers agenda warnings starting 5 days before the due date, and a scheduled item with `-2d` delays its display by 2 days. TODOseq implements the same syntax and semantics, with extensions for per-task overrides and first-only warning periods.
+The syntax comes from [Org Mode's warning periods](https://orgmode.org/manual/Deadlines-and-Scheduling.html): `-5d` on a deadline starts warnings five days early, and `-2d` on a scheduled item delays it two days. TODOseq follows the same semantics and adds per-task overrides and first-only periods.
 
 ## Why Use Warning Periods?
 
-Without warning periods, a task with `DEADLINE: <2026-06-20>` only appears on June 20. With a 5-day advance notice, the task appears from June 15 — giving you a window to prepare.
+Without one, a task with `DEADLINE: <2026-06-20>` appears only on June 20; with `-5d` it appears from June 15.
 
 Common use cases:
 
-- **Deadline advance notice**: A report due Friday should start appearing on Monday so you have time to work on it
-- **Scheduled delay**: A follow-up task scheduled for next week shouldn't clutter today's list — delay its appearance until closer to the date
-- **Recurring tasks with initial grace period**: A weekly review task should give you 2 extra days for the first occurrence, but not for subsequent weeks
+- **Deadline advance notice**: a report due Friday appears from Monday, leaving time to work on it
+- **Scheduled delay**: a follow-up task for next week stays out of today's list until closer to the date
+- **Recurring tasks with initial grace period**: a weekly review gets 2 extra days on the first occurrence only
 
 ## Syntax
 
@@ -44,7 +44,9 @@ SCHEDULED: <2026-06-10 Wed +1w --2d> # First occurrence delayed 2 days; later we
 DEADLINE: <2026-03-01 Sun +1m --1w> # First month: 1-week advance notice; later months: none
 ```
 
-The `-Nunit` form (single dash) persists across all occurrences. The `--Nunit` form is stripped after the first recurrence.
+The `-Nunit` form (single dash) persists across all occurrences. The `--Nunit` form is removed from the written date line when the task rolls to its next occurrence, so the file and the task list agree.
+
+Advancing a recurring task only rewrites the date that repeats. A one-off SCHEDULED or DEADLINE on the same task is preserved untouched.
 
 ## How It Works
 
@@ -72,11 +74,11 @@ When a task has both SCHEDULED and DEADLINE dates, both warning periods may appl
 | Skip deadline instead  | June 13 (10+3)          | June 20 (warning ignored) | June 13                   | Deadline uses raw date  |
 | Skip both              | June 10 (raw)           | June 20 (raw)             | June 10                   | Both use raw dates      |
 
-For full details on the formulas and all setting permutations, see [Warning Period Settings](settings.md#warning-period-settings).
+For full details on the formulas and all setting permutations, see [Warning periods](settings.md#warning-periods).
 
 ## Global Defaults
 
-You can set default warning periods that apply to all tasks in [Settings → Warning Period Settings](settings.md#warning-period-settings):
+You can set default warning periods that apply to all tasks in [Settings → Warning periods](settings.md#warning-periods):
 
 - **Deadline advance notice (days)**: Default advance notice for all deadlines (0 = disabled)
 - **Scheduled delay (days)**: Default delay for all scheduled dates (0 = disabled)
@@ -87,12 +89,12 @@ Per-task warning periods (set via `-Nd` syntax) override these defaults. A value
 
 Warning periods interact with several TODOseq features:
 
-- **[Settings](settings.md#warning-period-settings)** — Configure global defaults and skip behavior
+- **[Settings](settings.md#warning-periods)** — Configure global defaults and skip behavior
 - **[Task Entry Structure](task-entry.md#warning-periods-advance-notice--delayed-notice)** — Full syntax reference with examples for SCHEDULED, DEADLINE, and recurring dates
 - **[Sort Methods](sort-methods.md#note-on-warning-periods)** — Warning periods affect visibility but not sort order
 - **[Task List Date Displays](task-list.md#date-displays)** — Warning period arrow indicators (`→` and `←`) show at a glance when a task's visibility is shifted
 - **[Date Picker](task-list.md#date-picker)** — Set warning periods via the UI when editing scheduled or deadline dates
-- **[Embedded Task Lists](embedded-task-lists.md#warning-period-overrides)** — Override warning period settings per code block with `upcoming-period:`, `scheduled-warning-period:`, `deadline-warning-period:`, and skip toggles
+- **[Embedded Task Lists](embedded-task-lists.md#warning-period-overrides)** — Override warning periods per code block with `upcoming-period:`, `scheduled-warning-period:`, `deadline-warning-period:`, and skip toggles
 - **[Urgency](urgency.md#warning-periods-and-urgency)** — Warning periods do **not** affect urgency calculations; urgency always uses the raw scheduled and deadline dates
 
 ### Visual Indicators
@@ -102,7 +104,7 @@ When a task has a warning period set, the task list displays small arrow indicat
 - **`→` (right arrow)** on a scheduled date indicates delayed notice — the task appears _after_ the scheduled date
 - **`←` (left arrow)** on a deadline date indicates advance notice — the task appears _before_ the deadline
 
-These arrows provide an immediate visual cue that a warning period is active, without needing to hover over the date. The arrows also appear in embedded task lists when date badges are enabled.
+The arrows show at a glance that a warning period is active. They also appear in embedded task lists when date badges are enabled.
 
 ![A task scheduled for yesterday with a delay, and a task with a deadline one week out](./assets/todoseq-warning-period-arrows.png){.ts-img-detail .ts-img-dark}
 ![A task scheduled for yesterday with a delay, and a task with a deadline one week out](./assets/todoseq-warning-period-arrows-light.png){.ts-img-detail .ts-img-light}

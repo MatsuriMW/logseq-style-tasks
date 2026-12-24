@@ -1,19 +1,21 @@
 import { Task, DateRepeatInfo, WarningPeriodInfo } from '../../types/task';
-import TodoTracker from '../../main';
+import { TaskTransferResult } from '../../services/task-writer';
+import { showReferenceRepairNotice } from '../components/reference-repair-notice';
+import { getStateTransitionManager } from '../../services/task-update-coordinator';
+import type TodoTracker from '../../main';
 import { TodoseqParameters } from './code-block-parser';
-import { TFile, setIcon, Notice } from 'obsidian';
+import { setIcon, Notice, TFile } from 'obsidian';
 import { StateMenuBuilder } from '../components/state-menu-builder';
 import { TaskContextMenu } from '../components/task-context-menu';
 import {
   getTodayDailyNote,
   isTaskOnTodayDailyNote,
 } from '../../utils/daily-note-utils';
-import {
-  getTaskRemovalRange,
-  modifyLinesForMigration,
-  readTaskBlockFromVault,
-} from '../../utils/task-sub-bullets';
+import { readTaskBlockFromVault } from '../../utils/task-sub-bullets';
 import { EmbeddedTaskItemRenderer } from './embedded-task-item-renderer';
+import { buildNoMatchCopy } from '../task-list/empty-state-copy';
+import { renderEmptyStateView } from '../components/empty-state-view';
+import type { UrgencyScoreContext } from '../../utils/task-urgency';
 
 /**
  * Renders interactive task lists within code blocks.
@@ -38,16 +40,38 @@ export class EmbeddedTaskListRenderer {
         onMoveTaskToToday: async (task) => await this.moveTaskToToday(task),
         onMigrateTaskToToday: async (task) =>
           await this.migrateTaskToToday(task),
+        onCopyTaskToPage: async (task, file) =>
+          await this.copyTaskToPage(task, file),
+        onMoveTaskToPage: async (task, file) =>
+          await this.moveTaskToPage(task, file),
+        onMigrateTaskToPage: async (task, file) =>
+          await this.migrateTaskToPage(task, file),
         onPriorityChange: (task, priority) =>
           this.handlePriorityChange(task, priority),
         onScheduledDateChange: (task, date, repeat, warningPeriod) =>
           this.handleScheduledDateChange(task, date, repeat, warningPeriod),
         onDeadlineDateChange: (task, date, repeat, warningPeriod) =>
           this.handleDeadlineDateChange(task, date, repeat, warningPeriod),
+        onCompleteAnyway: (task) =>
+          this.plugin.taskUpdateCoordinator?.updateTask({
+            task,
+            type: 'state',
+            source: 'embedded',
+            newState: getStateTransitionManager(
+              this.plugin.taskUpdateCoordinator,
+              this.plugin.keywordManager,
+              this.plugin.settings?.stateTransitions,
+            ).getNextCompletedOrArchivedState(task.state),
+            forceCompletion: true,
+          }),
       },
       {
         weekStartsOn: plugin.settings.weekStartsOn,
         migrateToTodayState: plugin.settings.migrateToTodayState,
+        enforceBlockedTasks: plugin.settings.enforceBlockedTasks,
+        taskWriter: plugin.taskEditor,
+        dependencyManager: plugin.taskDependencyManager,
+        taskUpdateCoordinator: plugin.taskUpdateCoordinator,
       },
       plugin.app,
       this.plugin.taskStateManager,
@@ -77,109 +101,128 @@ export class EmbeddedTaskListRenderer {
   }
 
   /**
-   * Copy task to today's daily note
+   * Copy, move or migrate a task into today's daily note through TaskWriter.
    */
-  private async copyTaskToToday(task: Task): Promise<void> {
+  private async transferTaskToToday(
+    task: Task,
+    action: 'copy' | 'move' | 'migrate',
+  ): Promise<void> {
     const todayNote = await getTodayDailyNote(this.plugin.app);
     if (!todayNote) {
       new Notice('Failed to get or create today daily note');
       return;
     }
-
     if (isTaskOnTodayDailyNote(task, todayNote)) {
       new Notice('Task is already on today daily note');
       return;
     }
-
-    const allLines = await readTaskBlockFromVault(this.plugin.app, task);
-    const currentContent = await this.plugin.app.vault.read(todayNote);
-    const newContent =
-      currentContent.trimEnd() + '\n\n' + allLines.join('\n') + '\n';
-    await this.plugin.app.vault.modify(todayNote, newContent);
-    new Notice('Task copied to today daily note');
-  }
-
-  /**
-   * Move task to today's daily note
-   */
-  private async moveTaskToToday(task: Task): Promise<void> {
-    const todayNote = await getTodayDailyNote(this.plugin.app);
-    if (!todayNote) {
-      new Notice('Failed to get or create today daily note');
+    const writer = this.plugin.taskEditor;
+    if (!writer) {
+      new Notice('Failed to write task');
       return;
     }
-
-    if (isTaskOnTodayDailyNote(task, todayNote)) {
-      new Notice('Task is already on today daily note');
-      return;
-    }
-
-    const allLines = await readTaskBlockFromVault(this.plugin.app, task);
-
-    const todayContent = await this.plugin.app.vault.read(todayNote);
-    const newTodayContent =
-      todayContent.trimEnd() + '\n\n' + allLines.join('\n') + '\n';
-    await this.plugin.app.vault.modify(todayNote, newTodayContent);
-
-    const sourceFile = this.plugin.app.vault.getAbstractFileByPath(task.path);
-    if (!(sourceFile instanceof TFile)) {
-      new Notice('Failed to find source file');
-      return;
-    }
-
-    const sourceContent = await this.plugin.app.vault.read(sourceFile);
-    const sourceLines = sourceContent.split('\n');
-    const { start, end } = getTaskRemovalRange(sourceLines, task);
-    const newSourceLines = [
-      ...sourceLines.slice(0, start),
-      ...sourceLines.slice(end + 1),
-    ];
-    await this.plugin.app.vault.modify(sourceFile, newSourceLines.join('\n'));
-    new Notice('Task moved to today daily note');
-  }
-
-  /**
-   * Migrate task to today's daily note
-   * Copies the task to today's daily note and updates the source task
-   * to the migrated state keyword.
-   */
-  private async migrateTaskToToday(task: Task): Promise<void> {
-    const todayNote = await getTodayDailyNote(this.plugin.app);
-    if (!todayNote) {
-      new Notice('Failed to get or create today daily note');
-      return;
-    }
-
-    if (isTaskOnTodayDailyNote(task, todayNote)) {
-      new Notice('Task is already on today daily note');
-      return;
-    }
-
-    const allLines = await readTaskBlockFromVault(this.plugin.app, task);
-
-    const todayContent = await this.plugin.app.vault.read(todayNote);
-    const newTodayContent =
-      todayContent.trimEnd() + '\n\n' + allLines.join('\n') + '\n';
-    await this.plugin.app.vault.modify(todayNote, newTodayContent);
-
-    const sourceFile = this.plugin.app.vault.getAbstractFileByPath(task.path);
-    if (!(sourceFile instanceof TFile)) {
-      new Notice('Failed to find source file');
-      return;
-    }
-
-    const sourceContent = await this.plugin.app.vault.read(sourceFile);
-    const sourceLines = sourceContent.split('\n');
-    const migrateState = this.plugin.settings.migrateToTodayState;
-    const taskKeyword = task.state || 'TODO';
-    const modified = modifyLinesForMigration(
-      sourceLines,
-      task.line,
-      taskKeyword,
-      migrateState,
+    const result = await writer.transferTask(task, todayNote, action);
+    this.notifyTransfer(
+      result,
+      action === 'copy'
+        ? 'Task copied to today daily note'
+        : action === 'move'
+          ? 'Task moved to today daily note'
+          : 'Task migrated to today daily note',
     );
-    await this.plugin.app.vault.modify(sourceFile, modified.join('\n'));
-    new Notice('Task migrated to today daily note');
+  }
+
+  private notifyTransfer(
+    result: TaskTransferResult,
+    successMessage: string,
+    overrides: { alreadyThere?: string; destinationFailed?: string } = {},
+  ): void {
+    switch (result.status) {
+      case 'success':
+        new Notice(successMessage);
+        break;
+      case 'already-there':
+        new Notice(
+          overrides.alreadyThere ?? 'Task is already on today daily note',
+        );
+        break;
+      case 'stale-source':
+        new Notice('Task has changed since the list was refreshed');
+        break;
+      case 'destination-failed':
+        new Notice(
+          overrides.destinationFailed ?? 'Failed to write to today daily note',
+        );
+        break;
+      case 'partial':
+        new Notice('Task copied, but the original could not be updated');
+        break;
+      case 'partial-references': {
+        const failed =
+          result.referenceRepairs?.reduce(
+            (total, report) => total + report.failed.length,
+            0,
+          ) ?? 0;
+        showReferenceRepairNotice(
+          this.plugin.taskEditor,
+          failed,
+          result.unreadablePaths,
+          result.referenceDiscoveryFailed,
+        );
+        break;
+      }
+    }
+  }
+
+  private async copyTaskToToday(task: Task): Promise<void> {
+    await this.transferTaskToToday(task, 'copy');
+  }
+
+  private async moveTaskToToday(task: Task): Promise<void> {
+    await this.transferTaskToToday(task, 'move');
+  }
+
+  private async migrateTaskToToday(task: Task): Promise<void> {
+    await this.transferTaskToToday(task, 'migrate');
+  }
+
+  /**
+   * Copy, move or migrate a task to any chosen note through TaskWriter.
+   */
+  private async transferTaskToPage(
+    task: Task,
+    target: TFile,
+    action: 'copy' | 'move' | 'migrate',
+  ): Promise<void> {
+    const writer = this.plugin.taskEditor;
+    if (!writer) {
+      new Notice('Failed to write task');
+      return;
+    }
+    const result = await writer.transferTask(task, target, action);
+    const name = target.basename || target.path;
+    const verb =
+      action === 'copy'
+        ? 'copied'
+        : action === 'migrate'
+          ? 'migrated'
+          : 'moved';
+    this.notifyTransfer(result, `Task ${verb} to ${name}`, {
+      alreadyThere: 'Task is already in this note',
+      destinationFailed: `Failed to write to ${name}`,
+    });
+  }
+
+  private async copyTaskToPage(task: Task, target: TFile): Promise<void> {
+    await this.transferTaskToPage(task, target, 'copy');
+  }
+
+  private async moveTaskToPage(task: Task, target: TFile): Promise<void> {
+    await this.transferTaskToPage(task, target, 'move');
+  }
+
+  private async migrateTaskToPage(task: Task, target: TFile): Promise<void> {
+    await this.transferTaskToPage(task, target, 'migrate');
   }
 
   /**
@@ -284,7 +327,9 @@ export class EmbeddedTaskListRenderer {
     isCollapsed?: boolean,
     toggleCollapse?: (containerId: string) => void,
     containerId?: string,
+    urgencyContext?: UrgencyScoreContext,
   ): void {
+    this.itemRenderer.setUrgencyScoreContext?.(urgencyContext);
     // Handle collapsible mode with incremental updates to prevent flicker
     if (params.collapse) {
       const hasTitle = !!params.title;
@@ -436,9 +481,7 @@ export class EmbeddedTaskListRenderer {
     const oldTruncated = container.querySelector(
       '.todoseq-embedded-task-list-truncated',
     );
-    const oldEmpty = container.querySelector(
-      '.todoseq-embedded-task-list-empty',
-    );
+    const oldEmpty = container.querySelector('.todoseq-empty-state');
     const oldHeader = container.querySelector(
       '.todoseq-embedded-task-list-header',
     );
@@ -656,7 +699,7 @@ export class EmbeddedTaskListRenderer {
 
     // Add empty state if no tasks
     if (tasks.length === 0) {
-      this.renderEmptyState(container);
+      this.renderEmptyState(container, Boolean(params.searchQuery));
     }
   }
 
@@ -810,7 +853,7 @@ export class EmbeddedTaskListRenderer {
 
     // Add empty state if no tasks
     if (tasks.length === 0) {
-      this.renderEmptyState(container);
+      this.renderEmptyState(container, Boolean(params.searchQuery));
     }
   }
 
@@ -877,18 +920,20 @@ export class EmbeddedTaskListRenderer {
 
     // Add empty state if no tasks
     if (tasks.length === 0) {
-      this.renderEmptyState(container);
+      this.renderEmptyState(container, Boolean(params.searchQuery));
     }
   }
 
   /**
-   * Render empty state message
+   * Render empty state message. `hasSearchQuery` picks between the
+   * query-narrowed copy and the plain filter copy — both from the one shared
+   * copy source and one shared presentation (plan 138), so the embedded list,
+   * the dashboard and the Task List agree.
    */
-  private renderEmptyState(container: HTMLElement): void {
-    const emptyState = container.createDiv({
-      cls: 'todoseq-embedded-task-list-empty',
-    });
-
+  private renderEmptyState(
+    container: HTMLElement,
+    hasSearchQuery: boolean,
+  ): void {
     // Check if we should show scanning message
     // This includes both plugin scanning and Obsidian's internal index building
     const isScanning =
@@ -905,25 +950,26 @@ export class EmbeddedTaskListRenderer {
       !isScanning && !hasCompletedInitialScan && allTasks.length === 0;
 
     if (isScanning || isInitialLoad) {
-      emptyState.createDiv({
-        cls: 'todoseq-embedded-task-list-empty-title',
-        text: isScanning ? 'Scanning vault...' : 'Loading tasks...',
-      });
-      emptyState.createDiv({
-        cls: 'todoseq-embedded-task-list-empty-subtitle',
-        text: isScanning
-          ? 'Please wait while your tasks are being indexed'
-          : 'Please wait while your vault is being indexed',
-      });
+      renderEmptyStateView(
+        container,
+        isScanning
+          ? {
+              title: 'Scanning vault...',
+              subtitle: 'Please wait while your tasks are being indexed',
+            }
+          : {
+              title: 'Loading tasks...',
+              subtitle: 'Please wait while your vault is being indexed',
+            },
+      );
     } else {
-      emptyState.createDiv({
-        cls: 'todoseq-embedded-task-list-empty-title',
-        text: 'No tasks found',
-      });
-      emptyState.createDiv({
-        cls: 'todoseq-embedded-task-list-empty-subtitle',
-        text: 'Try adjusting your search or sort parameters',
-      });
+      renderEmptyStateView(
+        container,
+        buildNoMatchCopy({
+          hasSearchQuery,
+          surface: 'embedded-list',
+        }),
+      );
     }
   }
 
@@ -965,6 +1011,10 @@ export class EmbeddedTaskListRenderer {
       this.taskContextMenu.updateConfig({
         weekStartsOn: this.plugin.settings.weekStartsOn,
         migrateToTodayState: this.plugin.settings.migrateToTodayState,
+        enforceBlockedTasks: this.plugin.settings.enforceBlockedTasks,
+        taskWriter: this.plugin.taskEditor,
+        dependencyManager: this.plugin.taskDependencyManager,
+        taskUpdateCoordinator: this.plugin.taskUpdateCoordinator,
       });
     }
   }

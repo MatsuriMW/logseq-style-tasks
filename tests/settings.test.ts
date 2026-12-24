@@ -8,7 +8,7 @@ import { createBaseSettings } from './helpers/test-helper';
 import { DefaultSettings } from '../src/settings/settings-types';
 import { SUPPORTED_EXTENSIONS } from '../src/parser/code-comment-task-parser';
 import type { SettingDefinitionItem } from 'obsidian';
-import { Setting } from 'obsidian';
+import { requireApiVersion, Setting } from 'obsidian';
 
 // Mock obsidian
 jest.mock('obsidian', () => ({
@@ -28,12 +28,16 @@ jest.mock('obsidian', () => ({
     setControlValue(_key: string, _value: unknown) {}
     update() {}
     refreshDomState() {}
+    hide() {}
   },
+  requireApiVersion: jest.fn(() => false),
   Setting: class MockSetting {
     private nameText = '';
     private descText = '';
     private headingFlag = false;
     private controlCallback: ((component: unknown) => void) | null = null;
+    nameEl = activeDocument.createElement('div');
+    controlEl = activeDocument.createElement('div');
 
     setName(name: string): this {
       this.nameText = name;
@@ -81,6 +85,27 @@ jest.mock('obsidian', () => ({
         inputEl: activeDocument.createElement('textarea'),
       };
       callback(textAreaComponent);
+      return this;
+    }
+
+    lastStepper: {
+      setLimits: jest.Mock;
+      setValue: jest.Mock;
+      onChange: jest.Mock;
+    } | null = null;
+
+    addStepper(callback: (component: unknown) => void): this {
+      this.controlCallback = callback;
+      const stepperEl = activeDocument.createElement('div');
+      stepperEl.className = 'stepper';
+      const stepper = {
+        setLimits: jest.fn().mockReturnThis(),
+        setValue: jest.fn().mockReturnThis(),
+        onChange: jest.fn().mockReturnThis(),
+      };
+      this.lastStepper = stepper;
+      callback(stepper);
+      this.settingEl.appendChild(stepperEl);
       return this;
     }
 
@@ -200,13 +225,17 @@ describe('TodoTrackerSettingTab', () => {
       app: appMock,
       settings: settings,
       saveSettings: jest.fn().mockResolvedValue(undefined),
+      taskDependencyManager: { clearCache: jest.fn() },
+      lifecycleManager: {
+        scheduleDependencySurfaceRefresh: jest.fn(),
+      },
       recreateParser: jest.fn().mockResolvedValue(undefined),
       scanVault: jest.fn().mockResolvedValue(undefined),
       refreshVisibleEditorDecorations: jest.fn(),
       refreshReaderViewFormatter: jest.fn(),
       updateTaskListViewSettings: jest.fn(),
       updateTaskUpdateCoordinatorSettings: jest.fn(),
-      updateTaskWriterKeywordManager: jest.fn(),
+      replaceKeywordManager: jest.fn(),
       updateTaskFormatting: jest.fn(),
       getTasks: jest.fn().mockReturnValue([]),
       smartDateProcessor: {
@@ -230,6 +259,7 @@ describe('TodoTrackerSettingTab', () => {
   });
 
   afterEach(() => {
+    (requireApiVersion as jest.Mock).mockReturnValue(false);
     jest.clearAllMocks();
   });
 
@@ -771,6 +801,19 @@ describe('TodoTrackerSettingTab', () => {
         ? (def as { control: Record<string, unknown> }).control
         : undefined;
 
+    it('hides the experimental group description item name and control', () => {
+      const defs = settingTab.getSettingDefinitions();
+      const renderItem = findSetting(defs, 'Experimental features');
+      expect(renderItem).toBeDefined();
+      expect(typeof (renderItem as any)?.render).toBe('function');
+
+      const setting = new Setting();
+      (renderItem as any).render(setting);
+
+      expect(setting.nameEl.classList.contains('todoseq-hidden')).toBe(true);
+      expect(setting.controlEl.classList.contains('todoseq-hidden')).toBe(true);
+    });
+
     it('returns formatTaskKeywords first and exactly 10 groups with expected headings', () => {
       const defs = settingTab.getSettingDefinitions();
 
@@ -778,23 +821,121 @@ describe('TodoTrackerSettingTab', () => {
         name: 'Format task keywords',
         control: { type: 'toggle', key: 'formatTaskKeywords' },
       });
+      expect(defs[1]).toMatchObject({
+        name: 'Hide task properties in Reading view',
+        control: {
+          type: 'toggle',
+          key: 'hideTaskPropertiesInReadingView',
+        },
+      });
 
       const groups = defs.filter((d): d is GroupDef => {
         return 'type' in d && d.type === 'group';
       });
       expect(groups).toHaveLength(10);
       expect(groups.map((g) => g.heading)).toEqual([
+        'Task list',
         'Task detection',
-        'Smart date recognition',
-        'Task list search and filter',
         'Task keywords',
         'Task state transitions',
         'Logseq style',
         'Keyword cycle groups',
+        'Task dependencies',
+        'Warning periods',
         'Auto-archive completed tasks',
-        'Warning period',
-        '⚠︎ Experimental features',
+        'Experimental',
       ]);
+    });
+
+    it('renders each group in the target layout order', () => {
+      const defs = settingTab.getSettingDefinitions();
+
+      const namesIn = (items: SettingDefinitionItem[]): string[] => {
+        const names: string[] = [];
+        const walk = (list: SettingDefinitionItem[]) => {
+          for (const item of list) {
+            if ('name' in item) names.push(item.name);
+            if ('items' in item && Array.isArray(item.items)) walk(item.items);
+          }
+        };
+        walk(items);
+        return names;
+      };
+
+      const group = (heading: string): GroupDef => {
+        const found = defs.find(
+          (d): d is GroupDef =>
+            'type' in d && d.type === 'group' && d.heading === heading,
+        );
+        expect(found).toBeDefined();
+        return found!;
+      };
+
+      const expected: Record<string, string[]> = {
+        'Task list': [
+          'Completed tasks',
+          'Future dated tasks',
+          'Task descriptions',
+          'Upcoming period (days)',
+          'Default sort method',
+          'Week starts on',
+        ],
+        'Task detection': [
+          'Include tasks inside quote and callout blocks',
+          'Include tasks inside comments',
+          'Include tasks inside code blocks',
+          'Enable language comment support',
+          'Enable smart date recognition',
+          'Remove date keywords',
+        ],
+        'Task keywords': [
+          'Inactive keywords',
+          'Active keywords',
+          'Waiting keywords',
+          'Completed keywords',
+          'Archived keywords',
+        ],
+        'Task state transitions': [
+          'State transitions',
+          'Default inactive state',
+          'Default active state',
+          'Default completed state',
+          'Track started date',
+          'Started date records',
+          'Track closed date',
+          'Migrated state keyword',
+        ],
+        'Task dependencies': [
+          'Enforce blocked tasks',
+          'Respect parent and ordered task dependencies',
+          'Require checkboxes to be complete',
+          'Show task issues',
+        ],
+        'Warning periods': [
+          'Deadline advance notice (days)',
+          'Scheduled delay (days)',
+          'Ignore scheduled delay when deadline is set',
+          'Ignore deadline advance notice when scheduled is set',
+        ],
+        'Auto-archive completed tasks': [
+          'Enable automatic archiving',
+          'Archive threshold (days)',
+          'DONE →',
+          'CANCELED →',
+          'CANCELLED →',
+          'Preview and archive',
+        ],
+        Experimental: [
+          'Experimental features',
+          'Detect org-mode files',
+          'Scan code files for comments',
+          'Use extended Markdown checkbox styles',
+        ],
+      };
+
+      for (const [heading, names] of Object.entries(expected)) {
+        expect(namesIn(group(heading).items)).toEqual(names);
+      }
     });
 
     it('uses the expected control shapes for spot-checked settings', () => {
@@ -829,6 +970,83 @@ describe('TodoTrackerSettingTab', () => {
       });
     });
 
+    it('uses stepper controls on Obsidian 1.16.2+', () => {
+      (requireApiVersion as jest.Mock).mockReturnValue(true);
+      const defs = settingTab.getSettingDefinitions();
+
+      for (const [name, key] of [
+        ['Upcoming period (days)', 'upcomingPeriod'],
+        ['Deadline advance notice (days)', 'defaultDeadlineWarningPeriod'],
+        ['Scheduled delay (days)', 'defaultScheduledWarningPeriod'],
+      ] as const) {
+        const control = controlOf(findSetting(defs, name));
+        expect(control).toMatchObject({
+          type: 'stepper',
+          key,
+          min: 0,
+          max: 30,
+          step: 1,
+        });
+        // The stepper clamps, so the number control's range-warning hook
+        // must not be carried over.
+        expect(control?.validate).toBeUndefined();
+      }
+    });
+
+    it('exposes search aliases on the named settings', () => {
+      const defs = settingTab.getSettingDefinitions();
+      const expected: Record<string, string[]> = {
+        'Format task keywords': ['highlight', 'color', 'bold'],
+        'Hide task properties in Reading view': [
+          'properties',
+          'drawer',
+          'reading view',
+        ],
+        'Completed tasks': ['done', 'filter'],
+        'Future dated tasks': ['upcoming', 'filter'],
+        'Upcoming period (days)': ['days', 'window'],
+        'Week starts on': ['calendar', 'week'],
+        'Enable smart date recognition': ['natural language', 'dates'],
+        'Inactive keywords': ['todo', 'states'],
+        'Active keywords': ['doing', 'states'],
+        'Waiting keywords': ['blocked', 'states'],
+        'State transitions': ['workflow', 'cycle', 'status'],
+        'Enforce blocked tasks': ['blocked', 'blocker', 'dependencies'],
+        'Respect parent and ordered task dependencies': [
+          'parent',
+          'ordered',
+          'blocked',
+        ],
+        'Require checkboxes to be complete': ['checkbox', 'blocked'],
+        'Deadline advance notice (days)': ['warning', 'notice'],
+        'Scheduled delay (days)': ['warning', 'delay'],
+        'Detect org-mode files': ['org', 'extension'],
+        'Scan code files for comments': ['code', 'comments', 'todo'],
+      };
+
+      for (const [name, aliases] of Object.entries(expected)) {
+        const def = findSetting(defs, name) as
+          { aliases?: string[] } | undefined;
+        expect(def?.aliases).toEqual(aliases);
+      }
+
+      // No other row may carry aliases, and every alias is lowercase.
+      const withAliases: string[] = [];
+      const walk = (items: SettingDefinitionItem[]) => {
+        for (const item of items) {
+          if ('name' in item && 'aliases' in item && item.aliases) {
+            withAliases.push(item.name);
+            expect(item.aliases).toEqual(
+              item.aliases.map((alias) => alias.toLowerCase()),
+            );
+          }
+          if ('items' in item && Array.isArray(item.items)) walk(item.items);
+        }
+      };
+      walk(defs);
+      expect(withAliases.sort()).toEqual(Object.keys(expected).sort());
+    });
+
     it('setControlValue writes the value, persists, and refreshes task list views', async () => {
       const settings = pluginMock.settings as unknown as {
         upcomingPeriod: number;
@@ -843,12 +1061,53 @@ describe('TodoTrackerSettingTab', () => {
       ).toHaveBeenCalledWith('todoseq-view');
     });
 
+    it.each([
+      'enforceTaskHierarchyDependencies',
+      'enforceCheckboxDependencies',
+    ])(
+      'setControlValue for %s invalidates and refreshes dependencies',
+      async (key) => {
+        await (settingTab as any).setControlValue(key, true);
+
+        expect(
+          (pluginMock.taskDependencyManager as { clearCache: jest.Mock })
+            .clearCache,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+          (
+            pluginMock.lifecycleManager as {
+              scheduleDependencySurfaceRefresh: jest.Mock;
+            }
+          ).scheduleDependencySurfaceRefresh,
+        ).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it('setControlValue for formatTaskKeywords triggers updateTaskFormatting', async () => {
       await (settingTab as any).setControlValue('formatTaskKeywords', true);
 
       expect(
         pluginMock.updateTaskFormatting as jest.Mock,
       ).toHaveBeenCalledTimes(1);
+    });
+
+    it('setControlValue for the Reading-view hide setting refreshes readers without rerendering', async () => {
+      const settings = pluginMock.settings as unknown as {
+        hideTaskPropertiesInReadingView: boolean;
+      };
+      const updateSpy = jest.spyOn(settingTab, 'update');
+
+      await (settingTab as any).setControlValue(
+        'hideTaskPropertiesInReadingView',
+        true,
+      );
+
+      expect(settings.hideTaskPropertiesInReadingView).toBe(true);
+      expect(pluginMock.saveSettings as jest.Mock).toHaveBeenCalledTimes(1);
+      expect(
+        pluginMock.refreshReaderViewFormatter as jest.Mock,
+      ).toHaveBeenCalledTimes(1);
+      expect(updateSpy).not.toHaveBeenCalled();
     });
 
     it('setControlValue for includeCodeBlocks disables language comment support and rescans', async () => {
@@ -1160,6 +1419,362 @@ describe('TodoTrackerSettingTab', () => {
         const input = setting.settingEl.querySelector('input');
         expect(input?.value).toBe('90');
       });
+
+      it('renders a stepper for the threshold on Obsidian 1.16.2+', () => {
+        (requireApiVersion as jest.Mock).mockReturnValue(true);
+        const defs = settingTab.getSettingDefinitions();
+        const group = defs.find(
+          (d): d is GroupDef =>
+            'type' in d &&
+            d.type === 'group' &&
+            d.heading === 'Auto-archive completed tasks',
+        );
+        const thresholdDef = group!.items.find(
+          (item) => 'name' in item && item.name === 'Archive threshold (days)',
+        ) as { render?: (s: Setting) => void } | undefined;
+
+        const setting = new Setting();
+        thresholdDef!.render!(setting);
+
+        const stepper = (
+          setting as unknown as {
+            lastStepper: {
+              setLimits: jest.Mock;
+              setValue: jest.Mock;
+              onChange: jest.Mock;
+            } | null;
+          }
+        ).lastStepper;
+
+        expect(setting.settingEl.querySelector('.stepper')).not.toBeNull();
+        // The stepper replaces the text input; rendering both would be a bug.
+        expect(setting.settingEl.querySelector('input')).toBeNull();
+        expect(stepper?.setLimits).toHaveBeenCalledWith(1, 3650, 1);
+        expect(stepper?.setValue).toHaveBeenCalledWith(90);
+
+        // Valid stepper values persist; out-of-range values are ignored.
+        const settings = pluginMock.settings as unknown as {
+          taskArchive: { criterionDays: number };
+        };
+        const onChange = stepper?.onChange.mock.calls[0][0] as (
+          value: number,
+        ) => void;
+        onChange(120);
+        expect(settings.taskArchive.criterionDays).toBe(120);
+        expect(pluginMock.saveSettings).toHaveBeenCalledTimes(1);
+        onChange(0);
+        expect(settings.taskArchive.criterionDays).toBe(120);
+        // Out-of-range values are ignored, not persisted.
+        expect(pluginMock.saveSettings).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe('keyword group commit debounce and blur', () => {
+    interface FakeTextComponent {
+      inputEl: HTMLInputElement;
+      setValue: jest.Mock;
+      setPlaceholder: jest.Mock;
+      onChange: jest.Mock;
+    }
+
+    function setupKeywordField(): {
+      inputEl: HTMLInputElement;
+      change: (value: string) => void;
+    } {
+      const inputEl = activeDocument.createElement('input');
+      const settingEl = activeDocument.createElement('div');
+      settingEl.className = 'setting-item';
+      const info = activeDocument.createElement('div');
+      info.className = 'setting-item-info';
+      settingEl.appendChild(info);
+
+      let changeHandler: ((value: string) => void) | null = null;
+      const text: FakeTextComponent = {
+        inputEl,
+        setValue: jest.fn((value: string) => {
+          inputEl.value = value;
+          return text;
+        }),
+        setPlaceholder: jest.fn(() => text),
+        onChange: jest.fn((cb: (value: string) => void) => {
+          changeHandler = cb;
+          return text;
+        }),
+      };
+
+      const setting = {
+        setName: jest.fn(function (this: unknown) {
+          return this;
+        }),
+        setDesc: jest.fn(function (this: unknown) {
+          return this;
+        }),
+        addText: jest.fn((cb: (component: FakeTextComponent) => void) => {
+          cb(text);
+          return setting;
+        }),
+        settingEl,
+      };
+
+      (settingTab as any).configureKeywordGroupSetting(
+        setting,
+        'additionalActiveKeywords',
+        'Active keywords',
+        'desc',
+        [],
+      );
+
+      return {
+        inputEl,
+        change: (value: string) => {
+          inputEl.value = value;
+          changeHandler?.(value);
+        },
+      };
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest
+        .spyOn(settingTab as any, 'refreshPreservingEditingState')
+        .mockResolvedValue(undefined);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('does not cleanup or rescan while typing a keyword with a comma', async () => {
+      const { inputEl, change } = setupKeywordField();
+
+      change('STARTED, ');
+
+      await jest.advanceTimersByTimeAsync(1000);
+
+      expect(inputEl.value).toBe('STARTED, ');
+      expect(pluginMock.saveSettings).not.toHaveBeenCalled();
+      expect(pluginMock.recreateParser).not.toHaveBeenCalled();
+      expect(pluginMock.scanVault).not.toHaveBeenCalled();
+    });
+
+    it('restarts the idle timer on each keystroke so partial keywords do not rescan', async () => {
+      const { change } = setupKeywordField();
+
+      change('STARTED');
+      await jest.advanceTimersByTimeAsync(1000);
+      change('STARTED, BLOCKED');
+      await jest.advanceTimersByTimeAsync(1000);
+
+      expect(pluginMock.scanVault).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(500);
+
+      expect(pluginMock.saveSettings).toHaveBeenCalledTimes(1);
+      expect(pluginMock.scanVault).toHaveBeenCalledTimes(1);
+    });
+
+    it('commits immediately when the field loses focus and cancels the timer', async () => {
+      const { inputEl, change } = setupKeywordField();
+
+      change('STARTED, ');
+      await jest.advanceTimersByTimeAsync(100);
+
+      inputEl.dispatchEvent(new Event('blur'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(pluginMock.saveSettings).toHaveBeenCalledTimes(1);
+      expect(pluginMock.recreateParser).toHaveBeenCalledTimes(1);
+      expect(pluginMock.scanVault).toHaveBeenCalledTimes(1);
+
+      // The cancelled debounce timer must not run a second commit.
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(pluginMock.scanVault).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not rescan on blur when there is no pending edit', async () => {
+      const { inputEl } = setupKeywordField();
+
+      inputEl.dispatchEvent(new Event('blur'));
+      await jest.advanceTimersByTimeAsync(2000);
+
+      expect(pluginMock.saveSettings).not.toHaveBeenCalled();
+      expect(pluginMock.scanVault).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('keyword drafts during delayed refreshes', () => {
+    interface FakeField {
+      inputEl: HTMLInputElement;
+      change: (value: string) => void;
+    }
+
+    const fields = new Map<string, FakeField>();
+
+    const deferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    /** A keyword field wired through the real onChange/binding code. */
+    const keywordField = (
+      settingKey: string,
+      currentValue: string[],
+    ): FakeField => {
+      const inputEl = activeDocument.createElement('input');
+      activeDocument.body.appendChild(inputEl);
+      let changeHandler: ((value: string) => void) | null = null;
+      const text = {
+        inputEl,
+        setValue: jest.fn((value: string) => {
+          inputEl.value = value;
+          return text;
+        }),
+        setPlaceholder: jest.fn(() => text),
+        onChange: jest.fn((cb: (value: string) => void) => {
+          changeHandler = cb;
+          return text;
+        }),
+      };
+      const settingEl = activeDocument.createElement('div');
+      const setting = {
+        setName: jest.fn(function (this: unknown) {
+          return this;
+        }),
+        setDesc: jest.fn(function (this: unknown) {
+          return this;
+        }),
+        addText: jest.fn((cb: (component: typeof text) => void) => {
+          cb(text);
+          return setting;
+        }),
+        settingEl,
+      };
+      (settingTab as any).configureKeywordGroupSetting(
+        setting,
+        settingKey,
+        settingKey,
+        'desc',
+        currentValue,
+      );
+      const field: FakeField = {
+        inputEl,
+        change: (value: string) => {
+          inputEl.value = value;
+          changeHandler?.(value);
+        },
+      };
+      fields.set(settingKey, field);
+      return field;
+    };
+
+    /**
+     * The tab's real update() rebuilds every keyword input from persisted
+     * settings. Re-render through the same production wiring.
+     */
+    const renderFromPersisted = (): void => {
+      for (const key of [...fields.keys()]) {
+        keywordField(
+          key,
+          (pluginMock.settings as Record<string, string[]>)[key] ?? [],
+        );
+      }
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      fields.clear();
+      jest.spyOn(settingTab, 'update').mockImplementation(() => {
+        renderFromPersisted();
+      });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      activeDocument.body.innerHTML = '';
+    });
+
+    it('keeps a draft typed while an earlier commit scans', async () => {
+      const a = keywordField('additionalActiveKeywords', []);
+      const b = keywordField('additionalWaitingKeywords', []);
+      const scan = deferred<void>();
+      (pluginMock.scanVault as jest.Mock).mockReturnValueOnce(scan.promise);
+
+      a.change('STARTED');
+      a.inputEl.dispatchEvent(new Event('blur'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(pluginMock.saveSettings).toHaveBeenCalledTimes(1);
+
+      b.change('ON-HOLD, ');
+      b.inputEl.focus();
+      b.inputEl.setSelectionRange(8, 8);
+
+      scan.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+
+      const freshB = (settingTab as any).keywordFieldBindings.get(
+        'additionalWaitingKeywords',
+      ).inputEl;
+      expect(freshB).toBe(b.inputEl);
+      expect(freshB.value).toBe('ON-HOLD, ');
+      expect(activeDocument.activeElement).toBe(freshB);
+      expect(freshB.selectionStart).toBe(8);
+      expect(
+        (pluginMock.settings as Record<string, string[]>)
+          .additionalWaitingKeywords,
+      ).not.toContain('ON-HOLD');
+
+      // Completing B commits exactly once more and refreshes the tab then.
+      b.change('ON-HOLD, WAITING');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(pluginMock.saveSettings).toHaveBeenCalledTimes(2);
+      expect(pluginMock.scanVault).toHaveBeenCalledTimes(2);
+      expect(settingTab.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a draft typed while a later edit scans in reverse order', async () => {
+      const a = keywordField('additionalActiveKeywords', []);
+      const b = keywordField('additionalWaitingKeywords', []);
+      const scan = deferred<void>();
+      (pluginMock.scanVault as jest.Mock).mockReturnValueOnce(scan.promise);
+
+      b.change('WAITING');
+      b.inputEl.dispatchEvent(new Event('blur'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      a.change('STARTED, ');
+      a.inputEl.focus();
+      a.inputEl.setSelectionRange(9, 9);
+
+      scan.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+
+      const freshA = (settingTab as any).keywordFieldBindings.get(
+        'additionalActiveKeywords',
+      ).inputEl;
+      expect(freshA).toBe(a.inputEl);
+      expect(freshA.value).toBe('STARTED, ');
+      expect(freshA.selectionStart).toBe(9);
+    });
+
+    it('drops the pending rebuild when the tab closes but keeps the save', async () => {
+      const a = keywordField('additionalActiveKeywords', []);
+      const scan = deferred<void>();
+      (pluginMock.scanVault as jest.Mock).mockReturnValueOnce(scan.promise);
+
+      a.change('STARTED');
+      a.inputEl.dispatchEvent(new Event('blur'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      settingTab.hide();
+      scan.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(pluginMock.saveSettings).toHaveBeenCalledTimes(1);
+      expect(settingTab.update).not.toHaveBeenCalled();
     });
   });
 

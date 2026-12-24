@@ -1,5 +1,130 @@
 # Change Log
 
+## 0.25.0
+
+- Reorganized the TODOseq settings into task list, detection, keywords, state transitions, dependencies, warning periods, archive and experimental groups, with clearer descriptions and searchable synonyms.
+- Numeric settings now use Obsidian's − / + stepper buttons on Obsidian 1.16.2 and later, while older versions keep the plain numeric field.
+- TODOseq commands can now be found in the Command palette and Hotkeys search by extra terms, such as "tasks" for Show task list or "reindex" for Rescan vault (Obsidian 1.16.2 and later).
+- Fixed changing a task from one archived state to another (for example `ARCHIVED` → `ABANDONED`) being ignored.
+- The **Copy/Move to...** submenu now closes when the pointer moves to another menu item on desktop, and opens with a single tap on mobile.
+- The context menu in embedded task lists now includes **Copy to...**, **Move to...**, **Copy ID** and **Copy anchor**, matching the Task List.
+- The **Copy/Move to...** submenu can now copy or migrate a task to any note, not just today's daily note.
+- The task context menu’s **Copy/Move to...** submenu now has **Move to...**, which opens a searchable list of your notes - open pages first - so a task can be moved to any note, not just today’s daily note.
+- The task menu now groups transfer actions under **Copy/Move to...**, and task IDs, anchors and blockers can be copied from the command palette.
+- **Add copied link as blocker** now appears in the task context menu only while the clipboard holds a task ID or block-anchor link that resolves to a single task, instead of always being listed.
+- Fixed search matching task block anchors, so searching a topic such as `todoseq` no longer returns tasks only because their line ends in an anchor like `^todoseq-abc123`.
+- Fixed custom keyword fields clearing spaces and commas while typing, and stopped partial keywords from rescanning the vault during typing. Keyword edits now apply after a longer pause or when the field loses focus.
+- Fixed **Copy/Move/Migrate to today** launched from the editor, command palette or editor context menu: the source line is now removed or updated reliably, links and block references follow the task to the daily note, and concurrent edits to the daily note are no longer silently overwritten, matching the task list.
+- Fixed the Task List's bottom rows being hidden behind the Android keyboard in the phone sidebar.
+- On mobile, pressing the keyboard's Search key now confirms the search and dismisses the keyboard.
+- The search options menu now shows a short description for the `description:`, `heading:` and `started:` prefixes, like the other prefixes.
+- Fixed table-cell tasks losing their inline `SCHEDULED:`, `DEADLINE:` and `CLOSED:` dates when copied, moved or migrated: the dates now travel with the task, and a migrated source cell keeps its history.
+- Fixed a transfer overwriting a task that was edited while it was being copied: the edited original is kept, the copy stays at the destination, and the notice reports the partial result.
+- Fixed reopening the task context menu before it finished loading mixing the previous task's rows into the new menu: the latest task now wins and the clipboard is checked again for it.
+- Fixed keyword fields losing text typed while an earlier keyword change was still rescanning the vault, and stopped unfinished text in another group from being saved early.
+
+## 0.24.0
+
+- Embedded task lists and dashboards now support `{{title}}`, `{{folder}}`,
+  `{{folderPath}}`, and `{{date}}`/`{{time}}` (with optional Moment.js formats)
+  — the containing note's name, folder, folder path, and the current date/time
+  — in their search queries.
+
+- The Task List, embedded task lists and dashboards now share one message and
+  one presentation for their no-matching-tasks state.
+- Blocked-task overrides are now called Complete anyway in the menu, command
+  palette and documentation.
+- The archive preview now states how many tasks will be archived, shows the
+  state rewrite once instead of on every row, and reports a failed run inside
+  the dialog with a Retry button instead of pointing at the console.
+- TODOseq now requires Obsidian 1.16 or later.
+- Fixed the Task List settings panel so its three options stay compact under
+  the toolbar instead of rendering as full setting cards on Obsidian 1.16.
+- Fixed date filters and date comparisons ignoring page properties that include
+  a time, such as a _Date & time_ property written `2026-02-06T09:30`.
+- Fixed the phone layout on landscape phones and in Obsidian's phone mode
+  after the layout switches, so task menus and the date picker stay centered
+  with a backdrop instead of opening as desktop popups.
+- Fixed task menus and date pickers opened from the phone sidebar so they stay
+  centered, respond to the keyboard, and dismiss when the sidebar scrolls.
+- On phones, the menu for changing a task's state now uses the device's native
+  menu like the rest of the app's menus, instead of a custom popup.
+
+## 0.23.2
+
+- Fixed embedded task lists to render more consistently in Reading view, Live Preview, and inside third-party rendered blocks such as Virtual Content.
+
+## 0.23.1
+
+- Fixed **Toggle task state** appearing available on lines that are not tasks and silently doing nothing; use **Cycle task state** to add a task keyword to a plain list item. #94
+- Fixed **Cycle task state** failing to re-add a keyword on a line that has none, including after `DONE` clears the keyword; the cycle is again `no keyword → TODO → DOING → DONE → no keyword`. #94
+- Fixed Toggle and Cycle failing with a verification error when a trailing slash command such as `/toggle` or `/cycl` was left on the line; that text is now ignored before the state change.
+
+## 0.23.0
+
+- Added Org-style `:PROPERTIES:` drawers below Markdown and Org tasks. TODOseq reads ID and dependency properties while preserving other values, and copy, move, and migrate carry the drawer along.
+- Added task dependencies using `BLOCKER` properties IDs, or Obsidian anchor links, to tasks in other notes. Blocked tasks show a lock and cannot be completed until their prerequisites are done. #92
+- Added optional parent/child, `ORDERED`, and checkbox dependency rules
+- Search supports `blocked:true` and `blocked:false` for searches and dashboard grouping.
+- Urgency calculation now takes blocking tasks into considerations.
+- Copy a reference to a task using the new Copy anchor and Copy ID actions.
+- Broken or ambiguous references and malformed/misplaced property drawers surface as warning markers and a new Issues section in the main task list.
+- Recurring and pending task changes now stay with the task you edited when it moves, leave the note unchanged when the target is ambiguous or removed, and preserve edits made while a rollover is waiting.
+- Scheduled and deadline dates on nested blockquoted tasks are now recognised by editing, the date picker, and recurrence. A date quoted more deeply than its task stays body text.
+- Adding a scheduled or deadline date from the editor now keeps the task's ordering, indentation, and block anchor consistent with other date edits.
+- Date pickers now preserve warning periods, including a warning chosen in the picker, and report a failed table update without changing the row. Cycling a recurring table task advances its own inline date and keeps its warning period.
+- **Add description** now finds an existing description at any quote depth or indentation, moves the cursor there, and does not add a duplicate.
+- Completing an Org task no longer rewrites `CLOSED:` or `STARTED:` text in the note's prose.
+- Search now matches accented words and spellings such as `café` when you type `cafe`.
+- Search operators `OR` and `AND` work in lowercase `or` and `and`.
+- Search `tag:none` finds tasks without tags, with matching dashboard grouping and autocomplete; `#none` remains a literal tag.
+- Fixed quoted property filters matching the wrong tasks, including empty strings, `null`, and quoted key names.
+- Fixed dashboard **No tags** groups miscounting tasks with emoji or other non-ASCII tags, and tag searches in embedded lists and saved searches coming back empty after a note's tasks had been displayed.
+- Completed and archived tasks now have a more consistent fade into theme-native muted text and keywords, including in blockquotes, with muted priority badges; embedded task-list keywords stay uncolored.
+
+## 0.22.1
+
+- Fixed completing an unrelated plain task incrementing a preceding task's subtask count; optimistic progress now follows the checkbox children the parser actually counted and stays in agreement with a rescan.
+- Fixed combined searches mixing states and date ranges, implicit `AND` grouping around `OR`, and invalid queries such as a stray `)` or unclosed quote being silently accepted; the Task List now shows the validation error and clears it when corrected.
+- Fixed property searches missing partial and differently-cased values, treating empty arrays or null as a missing key, and confusing an exact empty string with a key-only filter.
+- Fixed disabling or reloading the plugin leaving its task update timers and right-click task handlers behind; editor interactions and pending delayed setup now stop with the plugin.
+- Fixed failed task changes staying on screen as though they had been saved; the Task List now returns to the note's actual state and later edits build on that saved content.
+- Fixed code-comment tasks gaining executable metadata lines when their state changed; their date actions now leave the source untouched, and Org tasks keep their CLOSED/STARTED history.
+- Fixed updating a task's date replacing its other metadata, such as an existing scheduled date or started timestamp, instead of changing only the targeted line.
+- Fixed the task list showing stale text on rows revealed by scrolling and letting a slow earlier search replace the newest results, count or error.
+- Fixed property-filtered task lists, embedded lists and dashboards staying stale after a note's properties changed.
+- Fixed embedded task lists and dashboard cards staying active after their note closed or re-rendered, so hidden blocks no longer refresh and overlapping refreshes show the newest result.
+- Fixed copy, move and migrate overwriting each other when two transfers target the same note, and made table tasks transfer only their own cell with the rest of the row untouched.
+- Fixed table rows containing an escaped pipe so the correct cell is edited and the rest of the row is left byte-for-byte intact.
+- Fixed the archive dialog losing Tab trapping and focus restoration in pop-out windows.
+- Fixed relative date labels and the seven-day date highlight being a day off around daylight-saving transitions.
+- Fixed footnote tasks inside excluded code, comment or math blocks being collected as tasks.
+- Fixed search missing tasks when the phrase you typed spans a priority marker or footnote reference, for example `Review[^1] report` for the phrase "Review report".
+- Fixed date autocomplete only recognising a few hardcoded task states: configured and built-in states now get the date shortcut, while ordinary prose that merely contains a keyword does not.
+- Fixed "copy/move to today" being offered when the Daily Notes plugin was disabled but then failing: command availability and the actual transfer now agree, and Periodic Notes can provide the daily note.
+- Fixed tasks in enabled Org notes and code files staying stale after the file was edited, created, deleted or renamed. Renaming a tracked file to an unsupported extension now also clears its old tasks, while attachments stay ignored.
+- Fixed the Task List briefly showing stale tasks when a vault scan overlapped a live edit, and stopped renamed archived notes from bringing their archived tasks back into the list. Moving a task under a new heading now also updates `heading:` search results immediately.
+- Fixed copying and moving a task dropping its `STARTED:`, `CLOSED:` or `DESCRIPTION:` lines: the whole metadata block now travels with the task, while Migrate to Today still removes only the dates it moves.
+- Fixed recurring tasks deleting the wrong date: completing a task whose SCHEDULED repeats but whose DEADLINE is one-off no longer removes the deadline, and a first-only (`--Nd`) warning period is now actually removed from the written date line.
+- Fixed reading mode forcing every paragraph to the default text colour and size, which overrode colours set by themes and other plugins — for example trait and action names rendered by Fantasy Statblocks. #90
+
+## 0.22.0
+
+- Plain search terms now also match a task's description: searching `format` finds both a task whose line says "check the document format" and one whose DESCRIPTION: line mentions "format". Use `content:` to search the task line alone.
+- Added `description:` and `heading:` search prefixes: `description:call` finds tasks whose DESCRIPTION: line mentions "call", and `heading:Setup` finds tasks under a note heading containing "Setup".
+- Speeded up live search filtering: matching now runs in one pass over the task list instead of starting a separate evaluation for every task, which cuts the wait after each keystroke noticeably on large vaults and slower machines.
+- Speeded up Task List refreshes: task classification no longer recomputes the same today/upcoming boundary for every task and avoids extra date-object churn, so view-mode switches and search re-renders finish sooner on large vaults.
+- Made task list updates smoother when changing view modes: rows that are unchanged now stay exactly where they are in the DOM instead of the whole list being rebuilt behind the scenes, so the panel re-layouts only what actually moved.
+- Speeded up dashboard date buckets (Overdue / Due today / Next 7 days): each task is now checked against the windows in a single pass, so cards grouped by scheduled or deadline date render sooner on large vaults.
+- Fixed recurring table tasks rolling to another cell's date: when several cells in the same row carry repeating dates, completing one advanced from the first matching date in the row instead of its own. Each cell now rolls from its own SCHEDULED/DEADLINE date.
+- Added a choice for what the STARTED timestamp records: the first time a task enters an active state (default) or the most recent time it did. With "most recent activation", resuming a paused task rewrites the date.
+- Fixed STARTED date for a recurring task to now track the current occurrence. Completing a recurring task clears its STARTED date when it rolls to the next occurrence, and starting the new occurrence writes a fresh one.
+- Fixed org-mode tasks being rewritten with the keyword glued to the heading stars (e.g. `*DONE task`). The keyword now stays separated: `* DONE task`.
+- Fixed vault scans hanging when Obsidian is minimised or in the background: scans now finish while the window is hidden instead of stalling until it is visible again.
+- Fixed a completed task at the very end of a file getting its date appended to the previous date line instead of starting its own, so the two dates ran together on one line. Date lines now always start on their own line, including at the end of a file.
+- Fixed `CLOSED:` and `SCHEDULED:` lines being lost, duplicated, or stacked when a configured keyword also matches date lines: un-completing left the `CLOSED:` line on the task, completing again duplicated it, and repeating tasks added extra `SCHEDULED:` lines instead of updating the existing one. Date lines are now skipped when scanning for the next task.
+- Raised the minimum supported Obsidian version to 1.14: TODOseq 0.22.0 no longer installs or updates on Obsidian 1.13 or earlier.
+
 ## 0.21.2
 
 - Fixed the dashboard state grouping emitting an "Archived" group: it never carries a count because archived tasks are not collected, so with `show-empty` enabled it showed as a permanent zero slot. The state groups are now exactly Active / Inactive / Waiting / Completed.

@@ -852,6 +852,7 @@ describe('TaskItemRenderer', () => {
       expect(mockOnContextMenu).toHaveBeenCalledWith(
         task,
         expect.any(MouseEvent),
+        expect.any(Document),
       );
       activeDocument.body.removeChild(li);
     });
@@ -1631,6 +1632,24 @@ describe('TaskItemRenderer', () => {
 
       const menu = mockMenuBuilder.buildStateMenu.mock.results[0].value;
       expect(menu.showAtPosition).toHaveBeenCalledWith({ x: 10, y: 30 });
+    });
+  });
+
+  // Facade regression: the shared extraction must not narrow the internal seam
+  // that task-list-view.ts and this suite call directly. See plan 165.
+  describe('renderTaskTextWithLinks facade', () => {
+    it('keeps the two-argument signature and the Task List classes', () => {
+      const task = createBaseTask({
+        text: '[[Page]] [label](https://example.com) #tag',
+      });
+      const parent = activeDocument.createElement('span');
+
+      renderer.renderTaskTextWithLinks(task, parent);
+
+      expect(parent.querySelectorAll('.todoseq-task-link')).toHaveLength(2);
+      expect(parent.querySelector('.todoseq-task-tag')).not.toBeNull();
+      expect(parent.querySelector('.embedded-task-link-like')).toBeNull();
+      expect(parent.querySelector('.todoseq-embedded-task-tag')).toBeNull();
     });
   });
 });

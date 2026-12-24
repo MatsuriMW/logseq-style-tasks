@@ -1,6 +1,6 @@
 # Embedded Task Lists
 
-The TODOseq plugin supports rendering filtered task lists directly within your notes using special code blocks. This feature allows you to create dynamic, interactive task lists that are filtered and sorted according to your specifications.
+A `todoseq` code block renders a filtered, sorted task list inside a note. The list stays live and updates as tasks change.
 
 ![TODOseq embedded task list](./assets/todoseq-editor-embedded-tasklist.png){.ts-img-full .ts-img-dark}
 ![TODOseq embedded task list](./assets/todoseq-editor-embedded-tasklist-light.png){.ts-img-full .ts-img-light}
@@ -8,6 +8,8 @@ The TODOseq plugin supports rendering filtered task lists directly within your n
 ## Basic Usage
 
 To create an embedded task list, use a code block with the `todoseq` language:
+
+Embedded task rows render with the checkbox vertically aligned with the task keyword in both the editor and Reader view; a dependency lock or warning marker sits between the checkbox and keyword on the same line. Keywords in embedded lists are intentionally uncolored — active rows use normal text ink and completed rows use muted ink, including a muted priority badge — so an embedded list reads as reporting rather than a second capture surface.
 
 ````txt
 ```todoseq
@@ -24,7 +26,7 @@ The block above matches every task tagged `#phoenix`, orders them by urgency, an
 
 ## Code Block Parameters
 
-Using the following parameters within the `todoseq` code block you define which tasks are displayed.
+The parameters below decide which tasks the block shows.
 
 | Parameter                             | Description                                                                                                                                                                                                    | Default                                                             |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
@@ -79,6 +81,52 @@ search: priority:high AND scheduled:due
 ```
 ````
 
+#### Interpolated values
+
+The `search:` query supports Obsidian-template-style placeholders that resolve
+against the note containing the block. This makes a block portable: the same
+block works in every note, follows renames and moves automatically, and keeps
+relative-date queries current.
+
+| Placeholder                       | Resolves to                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| <code v-pre>{{title}}</code>      | The containing note's file name, without extension                                                     |
+| <code v-pre>{{folder}}</code>     | The immediate parent folder's name (empty at the vault root)                                           |
+| <code v-pre>{{folderPath}}</code> | The vault-relative parent folder path, no trailing slash (empty at the vault root)                     |
+| <code v-pre>{{date}}</code>       | Today's date (default `YYYY-MM-DD`) — or a Moment.js format via <code v-pre>{{date:YYYY-MM-DD}}</code> |
+| <code v-pre>{{time}}</code>       | The current time (default `HH:mm`) — or a Moment.js format via <code v-pre>{{time:HH:mm}}</code>       |
+
+````txt
+```todoseq
+search: file:{{title}}
+```
+````
+
+````txt
+```todoseq
+search: path:{{folderPath}} scheduled:{{date}}
+```
+````
+
+Values are inserted verbatim — no quoting, escaping, or trimming. A multi-word
+value must be quoted: <code v-pre>file:"{{title}}"</code>. Unquoted, it splits into multiple
+search terms. Unknown placeholders (e.g. <code v-pre>{{prop:key}}</code>) and format suffixes on
+non-date/time placeholders (e.g. <code v-pre>{{title:x}}</code>) are left as literal text and
+searched as-is.
+
+Date/time placeholders resolve at render time, so a <code v-pre>{{date}}</code> query stays
+current as the block re-runs on task changes. Put them in date filters:
+<code v-pre>scheduled:{{time}}</code> resolves to a time string the date filters can never
+match, so it silently returns nothing. Format suffixes pass through to Moment.js
+verbatim, so a typo'd format yields a value that matches nothing too.
+
+The header query chip shows the **resolved** query — the <code v-pre>{{...}}</code> placeholders
+are already replaced — not the raw block text. A resolved value that breaks the
+query's syntax (a bare `path:` at the vault root, an unbalanced parenthesis or
+quote from an unquoted multi-word title) is rejected by the search grammar and
+renders as an empty list with no error message. Avoid folder placeholders in
+notes at the vault root.
+
 ### Sort Method
 
 The `sort:` parameter controls how tasks are ordered. Valid options are:
@@ -87,7 +135,7 @@ The `sort:` parameter controls how tasks are ordered. Valid options are:
 - `scheduled` - Sort by scheduled date
 - `deadline` - Sort by deadline date
 - `closed` - Sort by closed date (when the task was completed)
-- `started` - Sort by started date (when work first began)
+- `started` - Sort by started date (when work began)
 - `priority` - Sort by priority (high → low)
 - `urgency` - Sort by urgency score (high → low)
 - `keyword` - Sort by keyword state groups
@@ -192,7 +240,7 @@ The `show-query:` parameter controls whether the search query and filter paramet
 - `true` or `show` - Show the query header (default)
 - `false` or `hide` - Hide the query header
 
-This is useful when you want a cleaner look, especially when combined with a title:
+Useful for a cleaner header, especially with a title:
 
 ````txt
 ```todoseq
@@ -222,7 +270,7 @@ wrap-content: true
 ```
 ````
 
-The default `dynamic` mode provides the best experience across devices. To disable this responsive behavior and always truncate:
+`dynamic` is the default. To always truncate:
 
 ````txt
 ```todoseq
@@ -290,7 +338,7 @@ The `collapse:` parameter makes the task list collapsible, allowing you to save 
 - `true` - Task list starts collapsed with a chevron toggle
 - `false` - Task list is always expanded (default)
 
-When enabled, the task list initially displays in a collapsed state and a chevron icon (›) indicates the expand/collapse state. Click the header to toggle between expanded and collapsed. When collapsed, a footer shows the count of matching tasks (e.g., "5 matching tasks").
+The block starts collapsed, with a chevron and a footer counting the hidden tasks. Click the header to expand or collapse it.
 
 > **Note:** The `collapse` option requires either a `title:` to be set OR `show-query: true`. This ensures there's a visible header to click for toggling.
 
@@ -315,7 +363,7 @@ Clicking the header rotates the chevron and reveals the list:
 
 ### Warning Period Overrides
 
-The warning period parameters override the global [warning period settings](settings.md#warning-period-settings) for a specific embedded task list. This is useful when different views need different visibility rules.
+The warning period parameters override the global [warning periods](settings.md#warning-periods) for one embedded list, so different views can use different visibility rules.
 
 ````txt
 ```todoseq
@@ -336,7 +384,7 @@ skip-deadline-warning-if-scheduled: false
 ```
 ````
 
-> **Note:** When not specified, these parameters fall back to the global settings. See [Warning Period Settings](settings.md#warning-period-settings) for details on how these settings interact.
+> **Note:** When not specified, these parameters fall back to the global settings. See [Warning periods](settings.md#warning-periods) for details on how these settings interact.
 
 ### Combined Parameters
 
@@ -357,9 +405,12 @@ limit: 10
 
 ## Visual Date Indicators
 
-The task lists provide subtle visual cues to help you quickly identify task urgency based on scheduled and deadline dates. When a task has either a scheduled or deadline date, you'll see a gentle background color that indicates its time sensitivity without being distracting.
+Rows with a scheduled or deadline date are tinted by urgency:
 
-Tasks with dates that have passed appear with a soft red background, making it easy to spot what needs immediate attention. Tasks due today show a warm orange background, helping you focus on today's priorities. For tasks coming up within the next week, you'll see a soft green background that signals they're on your radar. Tasks with dates further out in the future maintain their default appearance, keeping your view clean and uncluttered.
+- **Overdue**: soft red
+- **Due today**: warm orange
+- **Within 7 days**: soft green
+- **Later**: no tint
 
 When a task has a warning period set, arrow indicators appear next to the date to provide additional context:
 
@@ -372,7 +423,7 @@ These arrows appear in both inline date badges (truncated/dynamic mode) and date
 
 ### Toggle Task State
 
-Click the checkbox next to a task to toggle its state between TODO and DONE. The task will be updated in the original file, and the embedded list will refresh automatically.
+Clicking the checkbox toggles the task between TODO and DONE, and the list refreshes from the file.
 
 ### Change Task State
 
@@ -380,19 +431,19 @@ Right-click on the task keyword to select the desired state. The task will be up
 
 ### Task Context Menu
 
-Right-click anywhere on a task row to access additional actions through the context menu. The embedded task list supports the same [task context menu](task-list.md#task-context-menu) actions as the main Task List, including Copy to Today, Move to Today, and Migrate to Today. These options require the Daily Notes core plugin to be enabled, and Migrate to Today additionally requires a migrated state keyword to be configured in settings.
+Right-click anywhere on a task row to access additional actions through the context menu. The embedded task list uses the same [task context menu](task-list.md#task-context-menu) as the main Task List, including the scheduled-date and deadline shortcuts, priority selection, **Copy/Move to...** (today's daily note or any other note), **Copy ID**, **Copy anchor**, **Add copied link as blocker** and **Complete anyway**. The today rows require the Daily Notes core plugin to be enabled, and the migrate rows additionally require a migrated state keyword to be configured in settings.
 
 ### Navigate to Task
 
-Click on the task text to navigate to the task's location in the original file.
+Click the task text to jump to it in its file.
 
-**Simple click** opens the file in the current active page or bringing the existing open page into focus.
+**Simple click** reuses an existing tab or opens the note in the active pane.
 
-**Shift-click** creates a new split pane and opens the file there. This is perfect for when you want to reference the task while working on something else in your main workspace.
+**Shift-click** opens a new split pane.
 
-**Ctrl/Cmd-click** always opens the file in a brand new tab, ensuring you have a fresh workspace for the task without disrupting your current view.
+**Ctrl/Cmd-click** opens a new tab.
 
-In all cases, TODOseq navigates to the exact line containing the task and focuses the editor for immediate editing.
+In every case the cursor lands on the task's line.
 
 ## Error Handling
 
@@ -401,10 +452,14 @@ If no tasks are found or the search query is invalid:
 ![TODOseq embedded list no tasks found](./assets/todoseq-embedded-list-empty.png){.ts-img-wide .ts-img-dark}
 ![TODOseq embedded list no tasks found](./assets/todoseq-embedded-list-empty-light.png){.ts-img-wide .ts-img-light}
 
-If there's an error with one of the sort or filter options, an error message will be displayed accordingly. The error message indicates what went wrong and suggests how to fix it.
+An invalid sort or filter option shows an error explaining what is wrong and how to fix it.
 
 ![TODOseq embedded task list errors](./assets/todoseq-embedded-list-error.png){.ts-img-dark}
 ![TODOseq embedded task list errors](./assets/todoseq-embedded-list-error-light.png){.ts-img-light}
+
+## Virtual Content
+
+Embedded task lists carry their own row indentation, so they render identically in Reading view, Live Preview, and inside [Virtual Content](https://github.com/Signynt/virtual-content) header or footer groups — with the same spacing between the list and any dashboard that follows it.
 
 ## See Also
 
@@ -412,3 +467,7 @@ If you want aggregated counts instead of the tasks themselves — workload by
 state, priority, tag, or date bucket — see [Dashboards](/dashboards), which
 uses the same search vocabulary with one-click drill-through into the Task
 List.
+
+## Render lifetime
+
+An embedded list belongs to the Markdown render that produced it. When the note closes, switches reading modes, or is re-rendered, the list is released and stops receiving updates; a later task change updates only the lists currently on screen. If two refreshes overlap, only the newest result is shown.

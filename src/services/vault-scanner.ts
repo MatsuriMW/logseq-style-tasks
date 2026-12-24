@@ -2,11 +2,13 @@ import { TFile, TAbstractFile } from 'obsidian';
 import { Task, WarningPeriodInfo } from '../types/task';
 import { TaskParser } from '../parser/task-parser';
 import { ParserRegistry } from '../parser/parser-registry';
-import { ParserConfig } from '../parser/types';
+import { ITaskParser, ParserConfig } from '../parser/types';
 import { TodoTrackerSettings } from '../settings/settings-types';
 import { taskComparator } from '../utils/task-sort';
-import TodoTracker from '../main';
+import { escapeRegExp } from '../utils/patterns';
+import type TodoTracker from '../main';
 import {
+  getDefaultCoefficients,
   parseUrgencyCoefficients,
   UrgencyCoefficients,
 } from '../utils/task-urgency';
@@ -14,8 +16,10 @@ import { TaskStateManager } from './task-state-manager';
 import { RegexCache } from '../utils/regex-cache';
 import { IVaultScannerStatusProvider } from './property-search-engine';
 import { KeywordManager } from '../utils/keyword-manager';
-import { ChangeTracker } from './change-tracker';
 import { EventEmitter } from '../utils/event-emitter';
+import { yieldToEventLoop } from '../utils/event-loop';
+import { collectStructuralEntries } from '../utils/task-structure-entries';
+import type { StructuralEntry } from '../types/task-structure';
 
 // Define the event types that VaultScanner will emit
 export interface VaultScannerEvents {
@@ -42,11 +46,25 @@ export class VaultScanner
   private _rescanRequested = false;
   private _isInitializing = true; // Track Obsidian initialization state
   private _hasCompletedInitialScan = false; // Track if the first scan has completed
-  private urgencyCoefficients!: UrgencyCoefficients;
+  private urgencyCoefficients: UrgencyCoefficients = getDefaultCoefficients();
   private regexCache = new RegexCache();
   private parserRegistry: ParserRegistry;
   private keywordManager: KeywordManager;
   private skipIncrementalChanges = new Map<string, number>();
+  /**
+   * Paths whose scanner-visible state changed while a full scan was running.
+   * Null outside an active scan. Bounded to the pass and used only to stop a
+   * scan's older snapshots overwriting newer per-file publications.
+   */
+  private activeScanDirtyPaths: Set<string> | null = null;
+  /** Plugin writes currently between addSkip and completion. */
+  private inFlightWritePaths = new Set<string>();
+  /** Memory-only structural publication, keyed by path. */
+  private structuralEntriesByPath = new Map<
+    string,
+    readonly StructuralEntry[]
+  >();
+  private structureRevision = 0;
 
   constructor(
     private plugin: TodoTracker,
@@ -55,7 +73,6 @@ export class VaultScanner
     urgencyCoefficients: UrgencyCoefficients,
     keywordManager: KeywordManager,
     parserRegistry: ParserRegistry,
-    private changeTracker: ChangeTracker,
   ) {
     super('VaultScanner');
     this.keywordManager = keywordManager;
@@ -98,6 +115,32 @@ export class VaultScanner
     return this.keywordManager;
   }
 
+  /** Current coefficients, including the synchronous default before startup loads. */
+  getUrgencyCoefficients(): Readonly<UrgencyCoefficients> {
+    return this.urgencyCoefficients;
+  }
+
+  /** Monotonic revision for published structural entries. */
+  getStructureRevision(): number {
+    return this.structureRevision;
+  }
+
+  getStructuralEntries(): ReadonlyMap<string, readonly StructuralEntry[]> {
+    return this.structuralEntriesByPath;
+  }
+
+  private publishStructure(
+    path: string,
+    entries: readonly StructuralEntry[],
+  ): void {
+    this.structuralEntriesByPath.set(path, entries);
+    this.structureRevision++;
+  }
+
+  private removeStructure(path: string): void {
+    if (this.structuralEntriesByPath.delete(path)) this.structureRevision++;
+  }
+
   /**
    * Load urgency coefficients from urgency.ini file
    */
@@ -119,6 +162,11 @@ export class VaultScanner
       return;
     }
     this._isScanning = true;
+    // A write may already be in flight when the scan starts. Keep those paths
+    // dirty for this pass so the scan cannot publish the pre-write snapshot.
+    this.activeScanDirtyPaths = new Set(this.inFlightWritePaths);
+    this.structuralEntriesByPath.clear();
+    this.structureRevision++;
 
     const startTime = performance.now();
 
@@ -156,16 +204,19 @@ export class VaultScanner
 
         // Emit an initial chunk of tasks to the UI to unblock Largest Contentful Paint (LCP)
         if (newTasks.length > 0 && !hasEmittedInitialBatch) {
-          const initialTasks = [...newTasks];
+          const initialTasks = this.reconcileWithCurrentState(newTasks);
           initialTasks.sort(taskComparator);
-          this.taskStateManager.setTasks(initialTasks);
+          this.taskStateManager.setTasksFromScan(
+            initialTasks,
+            this.activeScanDirtyPaths ?? [],
+          );
           // UI elements will now mount instantly while the rest of the vault continues
           // to scan invisibly in the background.
           hasEmittedInitialBatch = true;
         }
 
         // Yield to the event loop between batches to keep Obsidian UI responsive
-        await this.yieldToEventLoop();
+        await yieldToEventLoop();
       }
 
       // Default sort
@@ -187,17 +238,23 @@ export class VaultScanner
         );
       }
 
-      // Update the centralized state manager
-      this.taskStateManager.setTasks(newTasks);
+      // Update the centralized state manager. Reconcile synchronously just
+      // before publication: a path whose newer state was published while
+      // this pass was reading must win over the scan's older snapshot.
+      const reconciledTasks = this.reconcileWithCurrentState(newTasks);
+      this.taskStateManager.setTasksFromScan(
+        reconciledTasks,
+        this.activeScanDirtyPaths ?? [],
+      );
 
       // Emit events for backward compatibility
-      this.emit('tasks-changed', newTasks);
+      this.emit('tasks-changed', reconciledTasks);
       this.emit('scan-completed');
 
       const endTime = performance.now();
       const scanDuration = endTime - startTime;
       console.debug(
-        `TODOseq: scan vault completed in ${scanDuration.toFixed(2)}ms (${newTasks.length} tasks found)`,
+        `TODOseq: scan vault completed in ${scanDuration.toFixed(2)}ms (${reconciledTasks.length} tasks found)`,
       );
     } catch (error) {
       console.error('VaultScanner scanVault error', error);
@@ -208,6 +265,7 @@ export class VaultScanner
     } finally {
       this._hasCompletedInitialScan = true;
       this._isScanning = false;
+      this.activeScanDirtyPaths = null;
     }
 
     // Outside the try, so the deferred pass runs even if this one threw.
@@ -217,6 +275,15 @@ export class VaultScanner
       this._rescanRequested = false;
       await this.scanVault();
     }
+  }
+
+  /**
+   * Public eligibility seam for live file events: the same rules a scan uses,
+   * read from the current settings (so enabling a format needs no restart) and
+   * including compound configured suffixes such as `.txt.bak`.
+   */
+  isScannableFile(file: TFile): boolean {
+    return this.shouldScanFile(file);
   }
 
   /**
@@ -257,6 +324,11 @@ export class VaultScanner
     return false;
   }
 
+  /** Public dependency-graph seam for the scanner's exclusion policy. */
+  isPathExcluded(filePath: string): boolean {
+    return this.isExcluded(filePath);
+  }
+
   /**
    * Check if a file path should be excluded based on Obsidian's userIgnoreFilters
    *
@@ -288,7 +360,7 @@ export class VaultScanner
           else if (pattern.endsWith('/')) {
             // Convert path to regex: match path prefix
             // Escape special regex characters in the path
-            const escapedPath = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const escapedPath = escapeRegExp(pattern);
             const pathRegex = this.regexCache.get(`^${escapedPath}`);
             return pathRegex.test(filePath);
           }
@@ -326,14 +398,28 @@ export class VaultScanner
 
       if (!parser) {
         // No parser registered for this extension, return empty
+        this.removeStructure(file.path);
         return [];
       }
 
       // Fast-path rejection: if the file text doesn't contain any task keywords natively,
       // skip expensive line-by-line regex parsing completely.
       if (!parser.hasAnyKeyword(content)) {
+        this.removeStructure(file.path);
         return [];
       }
+
+      const format =
+        file.extension.toLowerCase() === 'org' ? 'org' : 'markdown';
+      this.publishStructure(
+        file.path,
+        collectStructuralEntries(
+          content,
+          file.path,
+          format,
+          this.keywordManager,
+        ),
+      );
 
       // Parse tasks using the matched parser
       const fileTasks = parser.parseFile(content, file.path, file);
@@ -405,6 +491,15 @@ export class VaultScanner
     return this.parserRegistry.getParser('markdown') as TaskParser | null;
   }
 
+  /** Get the registered parser for a vault path without scanning the file. */
+  getParserForPath(filePath: string): ITaskParser | null {
+    const fileName = filePath.slice(filePath.lastIndexOf('/') + 1);
+    const dot = fileName.lastIndexOf('.');
+    return this.parserRegistry.getParserForExtension(
+      dot >= 0 ? fileName.slice(dot + 1) : '',
+    );
+  }
+
   // Update settings and update existing parsers with new configuration
   async updateSettings(
     newSettings: TodoTrackerSettings,
@@ -413,11 +508,18 @@ export class VaultScanner
     this.settings = newSettings;
     // Clear regex cache when settings change (userIgnoreFilters may have changed)
     this.regexCache.clear();
+    const previousCoefficients = { ...this.urgencyCoefficients };
     // Use provided urgency coefficients or reload them if not provided
     if (urgencyCoefficients) {
       this.urgencyCoefficients = urgencyCoefficients;
     } else {
       await this.loadUrgencyCoefficients();
+    }
+    if (this.haveUrgencyCoefficientsChanged(previousCoefficients)) {
+      // Sorting and embedded scores are derived from this scalar, so direct
+      // updateSettings() callers (settings UI and the list dropdown) must not
+      // leave an open embed on the old coefficient.
+      this.plugin.lifecycleManager?.scheduleDependencySurfaceRefresh?.();
     }
 
     // Create a new KeywordManager with the updated settings
@@ -440,6 +542,78 @@ export class VaultScanner
     // Update all registered parsers with new config
     for (const parser of this.parserRegistry.getAllParsers()) {
       parser.updateConfig(config);
+    }
+  }
+
+  private haveUrgencyCoefficientsChanged(
+    previous: Readonly<UrgencyCoefficients>,
+  ): boolean {
+    return (
+      Object.keys(this.urgencyCoefficients) as (keyof UrgencyCoefficients)[]
+    ).some((key) => previous[key] !== this.urgencyCoefficients[key]);
+  }
+
+  /**
+   * Reconcile one file from persisted truth after a failed plugin write.
+   *
+   * Deliberately bypasses the skip marker this plugin wrote before the failed
+   * write: the file is the authority after a failure. Publication is guarded by
+   * the caller so an older failure cannot overwrite a newer optimistic request.
+   *
+   * Returns the parsed, non-archived tasks for the file, or null when the
+   * path is excluded. A missing file removes only that file's tasks.
+   */
+  async reconcileFileAfterFailedWrite(
+    filePath: string,
+    file: TFile | null,
+    publish: boolean | (() => boolean),
+  ): Promise<Task[] | null> {
+    const shouldPublish = (): boolean =>
+      typeof publish === 'function' ? publish() : publish;
+    if (this.isExcluded(filePath)) {
+      return null;
+    }
+    if (file === null) {
+      if (!shouldPublish()) return null;
+      const updatedTasks = this.taskStateManager
+        .getTasks()
+        .filter((task) => task.path !== filePath);
+      this.taskStateManager.setTasksForPaths(updatedTasks, [filePath]);
+      this.emit('tasks-changed', updatedTasks);
+      return [];
+    }
+
+    try {
+      const fileTasks = await this.scanFile(file);
+      const nonArchivedTasks = fileTasks.filter(
+        (task) => !this.keywordManager.isArchived(task.state),
+      );
+
+      if (shouldPublish()) {
+        const currentTasks = this.taskStateManager.getTasks();
+        const updatedTasks = currentTasks.filter(
+          (task) => task.path !== file.path,
+        );
+        updatedTasks.push(...nonArchivedTasks);
+        updatedTasks.sort(taskComparator);
+        this.taskStateManager.setTasksForPaths(updatedTasks, [filePath]);
+        this.emit('tasks-changed', updatedTasks);
+      } else {
+        // A successor owns the visible projection. Still commit persisted
+        // truth so dependency checks and queued resolution see the write.
+        this.taskStateManager.setCommittedTasksForPaths(nonArchivedTasks, [
+          filePath,
+        ]);
+      }
+
+      return nonArchivedTasks;
+    } catch (err) {
+      console.error('VaultScanner reconcileFileAfterFailedWrite error', err);
+      this.emit(
+        'scan-error',
+        err instanceof Error ? err : new Error(String(err)),
+      );
+      return null;
     }
   }
 
@@ -470,10 +644,9 @@ export class VaultScanner
     }
 
     try {
-      const currentTasks = this.taskStateManager.getTasks();
-      const fileTasksBefore = currentTasks.filter(
-        (task) => task.path === file.path,
-      );
+      // Journal BEFORE the awaited reads: anything this event publishes must
+      // win over a full scan's older snapshot for the same path.
+      this.activeScanDirtyPaths?.add(file.path);
 
       const fileTasks = await this.scanFile(file);
 
@@ -484,20 +657,24 @@ export class VaultScanner
         (task) => !this.keywordManager.isArchived(task.state),
       );
 
-      // Check if this is an expected change using ChangeTracker
-      const fileContent = await this.plugin.app.vault.read(file);
-      const checkResult = this.changeTracker.isExpectedChange(
-        file.path,
-        fileContent,
+      // Capture current state AFTER the awaited reads. A scan or another
+      // event may have published newer state for unrelated paths (or this
+      // one) while we were reading; merging a pre-read snapshot would undo it.
+      const currentTasks = this.taskStateManager.getTasks();
+      const fileTasksBefore = currentTasks.filter(
+        (task) => task.path === file.path,
       );
+      const committedBefore = this.taskStateManager
+        .getCommittedTasks()
+        .filter((task) => task.path === file.path);
 
-      // Skip update if this is an expected change (plugin-initiated)
-      if (checkResult.isExpected) {
-        return;
-      }
-
-      // Skip update if tasks haven't actually changed (identity comparison by path, line, rawText)
-      if (this.tasksIdentical(fileTasksBefore, nonArchivedTasks)) {
+      // Skip only when both the UI projection and committed truth already
+      // match the scan. A persisted write may match the optimistic UI while
+      // committed dependency state still needs to advance.
+      if (
+        this.tasksIdentical(fileTasksBefore, nonArchivedTasks) &&
+        this.tasksIdentical(committedBefore, nonArchivedTasks)
+      ) {
         return;
       }
 
@@ -509,7 +686,7 @@ export class VaultScanner
       updatedTasks.sort(taskComparator);
 
       // Update and emit after all checks
-      this.taskStateManager.setTasks(updatedTasks);
+      this.taskStateManager.setTasksForPaths(updatedTasks, [file.path]);
       this.emit('tasks-changed', updatedTasks);
     } catch (err) {
       console.error('VaultScanner processIncrementalChange error', err);
@@ -529,6 +706,67 @@ export class VaultScanner
    */
   addSkipIncrementalChange(filePath: string): void {
     this.skipIncrementalChanges.set(filePath, Date.now());
+    this.inFlightWritePaths.add(filePath);
+    // A plugin write during a full scan is invisible to that scan's reads,
+    // so the scan must publish the current central state for this path.
+    this.activeScanDirtyPaths?.add(filePath);
+  }
+
+  /** Mark a plugin write complete so the next scan can read its result. */
+  completeFileWrite(filePath: string): void {
+    this.inFlightWritePaths.delete(filePath);
+  }
+
+  /**
+   * Replace the accumulated scan's entries for paths that changed during the
+   * pass with the latest central-state entries. Clean paths keep their scan
+   * result; deleted paths and old renamed paths drop out; paths created after
+   * file enumeration are added; archived tasks stay excluded.
+   *
+   * Runs synchronously on already-collected arrays: no reads, no reparse and
+   * no per-task cloning.
+   */
+  private reconcileWithCurrentState(scanTasks: Task[]): Task[] {
+    const dirtyPaths = this.activeScanDirtyPaths;
+    if (!dirtyPaths || dirtyPaths.size === 0) return scanTasks;
+
+    const latestByPath = new Map<string, Task[]>();
+    for (const task of this.taskStateManager.getTasks()) {
+      const existing = latestByPath.get(task.path);
+      if (existing) existing.push(task);
+      else latestByPath.set(task.path, [task]);
+    }
+
+    const reconciled: Task[] = [];
+    const handledPaths = new Set<string>();
+    for (const task of scanTasks) {
+      if (!dirtyPaths.has(task.path)) {
+        reconciled.push(task);
+        continue;
+      }
+      if (handledPaths.has(task.path)) continue;
+      handledPaths.add(task.path);
+      const latest = latestByPath.get(task.path);
+      if (!latest) continue;
+      reconciled.push(
+        ...latest.filter(
+          (current) => !this.keywordManager.isArchived(current.state),
+        ),
+      );
+    }
+
+    for (const path of dirtyPaths) {
+      if (handledPaths.has(path)) continue;
+      const latest = latestByPath.get(path);
+      if (!latest) continue;
+      reconciled.push(
+        ...latest.filter(
+          (current) => !this.keywordManager.isArchived(current.state),
+        ),
+      );
+    }
+
+    return reconciled;
   }
 
   // Compare two WarningPeriodInfo objects by value (not reference)
@@ -545,7 +783,40 @@ export class VaultScanner
     );
   }
 
-  // Compare two task arrays for equality (path, line, rawText, scheduledDate, deadlineDate, subtaskCount, subtaskCompletedCount)
+  private static stringListsEqual(
+    a: readonly string[] | undefined,
+    b: readonly string[] | undefined,
+  ): boolean {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Dependency and property data lives beside the task line, so a drawer-only
+   * edit leaves rawText unchanged. Compare it explicitly or a BLOCKER added or
+   * removed in the drawer is discarded as an unchanged file.
+   */
+  private static taskPropertiesEqual(a: Task, b: Task): boolean {
+    return (
+      a.id === b.id &&
+      a.ordered === b.ordered &&
+      a.noblocking === b.noblocking &&
+      a.embedReference === b.embedReference &&
+      VaultScanner.stringListsEqual(a.blockedBy, b.blockedBy) &&
+      VaultScanner.stringListsEqual(a.archivedBlockers, b.archivedBlockers) &&
+      JSON.stringify(a.properties ?? null) ===
+        JSON.stringify(b.properties ?? null) &&
+      JSON.stringify(a.propertyIssues ?? null) ===
+        JSON.stringify(b.propertyIssues ?? null)
+    );
+  }
+
+  // Compare two task arrays for equality, including metadata that lives outside
+  // the task line such as dates, properties and dependency references.
   private tasksIdentical(before: Task[], after: Task[]): boolean {
     if (before.length !== after.length) {
       return false;
@@ -558,6 +829,7 @@ export class VaultScanner
         b.line !== a.line ||
         b.rawText !== a.rawText ||
         b.description !== a.description ||
+        b.parentHeading !== a.parentHeading ||
         (b.scheduledDate?.getTime() ?? null) !==
           (a.scheduledDate?.getTime() ?? null) ||
         (b.deadlineDate?.getTime() ?? null) !==
@@ -577,7 +849,8 @@ export class VaultScanner
           a.deadlineWarningPeriod,
         ) ||
         b.subtaskCount !== a.subtaskCount ||
-        b.subtaskCompletedCount !== a.subtaskCompletedCount
+        b.subtaskCompletedCount !== a.subtaskCompletedCount ||
+        !VaultScanner.taskPropertiesEqual(b, a)
       ) {
         return false;
       }
@@ -588,13 +861,15 @@ export class VaultScanner
   // Process file deletion (called by EventCoordinator)
   async processFileDelete(file: TFile): Promise<void> {
     try {
+      this.activeScanDirtyPaths?.add(file.path);
+      this.removeStructure(file.path);
       const currentTasks = this.taskStateManager.getTasks();
       const updatedTasks = currentTasks.filter(
         (task) => task.path !== file.path,
       );
 
       updatedTasks.sort(taskComparator);
-      this.taskStateManager.setTasks(updatedTasks);
+      this.taskStateManager.setTasksForPaths(updatedTasks, [file.path]);
       this.emit('tasks-changed', updatedTasks);
     } catch (err) {
       console.error('VaultScanner processFileDelete error', err);
@@ -608,17 +883,29 @@ export class VaultScanner
   // Process file rename (called by EventCoordinator)
   async processFileRename(file: TFile, oldPath: string): Promise<void> {
     try {
-      const currentTasks = this.taskStateManager.getTasks();
+      // Capture the new path as a string before awaiting: a later TFile
+      // mutation must not change what the scan journal recorded.
+      const newPath = file.path;
+      this.activeScanDirtyPaths?.add(oldPath);
+      this.activeScanDirtyPaths?.add(newPath);
+      this.removeStructure(oldPath);
 
-      const updatedTasks = currentTasks.filter((t) => t.path !== oldPath);
-
-      if (!this.isExcluded(file.path)) {
+      let renamedTasks: Task[] = [];
+      if (!this.isExcluded(newPath)) {
         const fileTasks = await this.scanFile(file);
-        updatedTasks.push(...fileTasks);
+        // Archived tasks are styled but never collected, including on rename.
+        renamedTasks = fileTasks.filter(
+          (task) => !this.keywordManager.isArchived(task.state),
+        );
       }
 
+      // Read current state after the awaited scan, then merge.
+      const currentTasks = this.taskStateManager.getTasks();
+      const updatedTasks = currentTasks.filter((t) => t.path !== oldPath);
+      updatedTasks.push(...renamedTasks);
+
       updatedTasks.sort(taskComparator);
-      this.taskStateManager.setTasks(updatedTasks);
+      this.taskStateManager.setTasksForPaths(updatedTasks, [oldPath, newPath]);
       this.emit('tasks-changed', updatedTasks);
     } catch (err) {
       console.error('VaultScanner processFileRename error', err);
@@ -627,13 +914,6 @@ export class VaultScanner
         err instanceof Error ? err : new Error(String(err)),
       );
     }
-  }
-
-  // Utility method to yield to event loop
-  private async yieldToEventLoop(): Promise<void> {
-    await new Promise<void>((resolve) =>
-      window.requestAnimationFrame(() => resolve()),
-    );
   }
 
   // Clean up resources

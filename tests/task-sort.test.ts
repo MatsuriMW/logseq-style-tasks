@@ -4,6 +4,10 @@ import {
   sortTasksInBlocks,
   sortTasksWithThreeBlockSystem,
   taskComparator,
+  classifyAll,
+  classifyTask,
+  classifyContext,
+  TaskClassification,
   // Keyword sort types and functions
   getKeywordGroup,
   keywordSortComparator,
@@ -13,6 +17,9 @@ import {
 import { Task } from '../src/types/task';
 import { createBaseTask } from './helpers/test-helper';
 import { KeywordManager } from '../src/utils/keyword-manager';
+import { DateUtils } from '../src/utils/date-utils';
+import { createUrgencyScoreAccessor } from '../src/utils/task-urgency';
+import { getTaskKey } from '../src/utils/task-utils';
 
 describe('Task Sorting System', () => {
   const now = new Date('2024-01-15T12:00:00Z');
@@ -32,6 +39,319 @@ describe('Task Sorting System', () => {
       tail: '',
       ...overrides,
     });
+
+  describe('blocking urgency accessor', () => {
+    const warningSettings = {
+      upcomingPeriod: 7,
+      defaultDeadlineWarningPeriod: 0,
+      defaultScheduledWarningPeriod: 0,
+      skipScheduledWarningPeriodIfDeadline: false,
+      skipDeadlinePrewarningIfScheduled: false,
+    };
+
+    it('reverses order within one bucket using the batch-local score', () => {
+      const blocker = createTask({
+        path: 'a.md',
+        line: 1,
+        text: 'Blocker',
+        urgency: 2,
+      });
+      const dependent = createTask({
+        path: 'b.md',
+        line: 1,
+        text: 'Dependent',
+        urgency: 4,
+      });
+      const args = [
+        [blocker, dependent],
+        now,
+        'showAll',
+        'showAll',
+        'sortByUrgency',
+        undefined,
+        warningSettings,
+      ] as const;
+
+      expect(
+        sortTasksWithThreeBlockSystem(...args).map((task) => task.text),
+      ).toEqual(['Dependent', 'Blocker']);
+
+      const accessor = createUrgencyScoreAccessor([blocker, dependent], {
+        blockingKeys: new Set([getTaskKey(blocker)]),
+        blockingCoefficient: 3,
+      });
+      expect(
+        sortTasksWithThreeBlockSystem(...args, undefined, accessor).map(
+          (task) => task.text,
+        ),
+      ).toEqual(['Blocker', 'Dependent']);
+    });
+
+    it('keeps null urgency last within the same block', () => {
+      const first = createTask({ path: 'a.md', line: 1, urgency: 1 });
+      const nullTask = createTask({ path: 'b.md', line: 1, urgency: null });
+      const accessor = createUrgencyScoreAccessor([first, nullTask], {
+        blockingKeys: new Set([getTaskKey(first)]),
+        blockingCoefficient: 3,
+      });
+
+      expect(
+        sortTasksWithThreeBlockSystem(
+          [nullTask, first],
+          now,
+          'showAll',
+          'showAll',
+          'sortByUrgency',
+          undefined,
+          warningSettings,
+          undefined,
+          accessor,
+        ).map((task) => task.path),
+      ).toEqual(['a.md', 'b.md']);
+    });
+
+    it('keeps task tie-breaks when the boost equalizes scores', () => {
+      const blocker = createTask({ path: 'a.md', line: 1, urgency: 2 });
+      const peer = createTask({ path: 'b.md', line: 1, urgency: 5 });
+      const accessor = createUrgencyScoreAccessor([blocker, peer], {
+        blockingKeys: new Set([getTaskKey(blocker)]),
+        blockingCoefficient: 3,
+      });
+
+      expect(
+        sortTasksWithThreeBlockSystem(
+          [peer, blocker],
+          now,
+          'showAll',
+          'showAll',
+          'sortByUrgency',
+          undefined,
+          warningSettings,
+          undefined,
+          accessor,
+        ).map((task) => task.path),
+      ).toEqual(['a.md', 'b.md']);
+    });
+  });
+
+  describe('classifyTask day-boundary matrix (local dates)', () => {
+    const warningSettings = {
+      upcomingPeriod: 7,
+      defaultDeadlineWarningPeriod: 0,
+      defaultScheduledWarningPeriod: 0,
+      skipScheduledWarningPeriodIfDeadline: false,
+      skipDeadlinePrewarningIfScheduled: false,
+    };
+
+    /**
+     * Local-time builders per AGENTS.md (never UTC-fixed offsets): the
+     * classification compares calendar days, so each case pins the exact
+     * local-local day relation it cares about.
+     */
+    const ymd = (year: number, month: number, day: number): Date =>
+      new Date(year, month - 1, day);
+    const nowRef = ymd(2024, 1, 15); // local 2024-01-15
+
+    it('yesterday, today, and later-today all classify as current', () => {
+      for (const date of [
+        ymd(2024, 1, 14), // yesterday
+        ymd(2024, 1, 15), // today at midnight
+        new Date(2024, 0, 15, 23, 59), // later today
+      ]) {
+        const task = createTask({ scheduledDate: date });
+        expect(classifyTask(task, nowRef, warningSettings).category).toBe(
+          'current',
+        );
+      }
+    });
+
+    it('exactly upcomingPeriod days ahead is upcoming; one more is future', () => {
+      const plus7 = ymd(2024, 1, 22);
+      const plus8 = ymd(2024, 1, 23);
+      expect(
+        classifyTask(
+          createTask({ scheduledDate: plus7 }),
+          nowRef,
+          warningSettings,
+        ).category,
+      ).toBe('upcoming');
+      expect(
+        classifyTask(
+          createTask({ scheduledDate: plus8 }),
+          nowRef,
+          warningSettings,
+        ).category,
+      ).toBe('future');
+    });
+
+    it('honors a non-default upcomingPeriod', () => {
+      const settings3 = { ...warningSettings, upcomingPeriod: 3 };
+      expect(
+        classifyTask(
+          createTask({ scheduledDate: ymd(2024, 1, 18) }),
+          nowRef,
+          settings3,
+        ).category,
+      ).toBe('upcoming');
+      expect(
+        classifyTask(
+          createTask({ scheduledDate: ymd(2024, 1, 19) }),
+          nowRef,
+          settings3,
+        ).category,
+      ).toBe('future');
+    });
+
+    it('completed tasks stay completed and carry the earliest date', () => {
+      const task = createTask({
+        completed: true,
+        scheduledDate: ymd(2024, 3, 5),
+        deadlineDate: ymd(2024, 2, 2),
+      });
+      const result = classifyTask(task, nowRef, warningSettings);
+      expect(result.category).toBe('completed');
+      expect(result.earliestDate?.getTime()).toBe(ymd(2024, 2, 2).getTime());
+    });
+
+    it('deadline-only tasks use the deadline path symmetrically', () => {
+      const task = createTask({ deadlineDate: ymd(2024, 1, 22) });
+      expect(classifyTask(task, nowRef, warningSettings).category).toBe(
+        'upcoming',
+      );
+      const taskFuture = createTask({ deadlineDate: ymd(2024, 1, 23) });
+      expect(classifyTask(taskFuture, nowRef, warningSettings).category).toBe(
+        'future',
+      );
+    });
+  });
+
+  describe('classifyAll shared-pass contract', () => {
+    const warningSettings = {
+      upcomingPeriod: 7,
+      defaultDeadlineWarningPeriod: 0,
+      defaultScheduledWarningPeriod: 0,
+      skipScheduledWarningPeriodIfDeadline: false,
+      skipDeadlinePrewarningIfScheduled: false,
+    };
+
+    it('does not allocate through addDays when warning periods are zero', () => {
+      const settings = {
+        upcomingPeriod: 7,
+        defaultDeadlineWarningPeriod: 0,
+        defaultScheduledWarningPeriod: 0,
+        skipScheduledWarningPeriodIfDeadline: false,
+        skipDeadlinePrewarningIfScheduled: false,
+      };
+      const now = new Date(2024, 0, 15, 12);
+      const task = createTask({
+        scheduledDate: new Date(2024, 0, 16),
+        deadlineDate: new Date(2024, 0, 18),
+      });
+      const context = classifyContext(now, settings);
+      const addDays = jest.spyOn(DateUtils, 'addDays');
+
+      try {
+        const result = classifyTask(task, now, settings, context);
+        expect(addDays).not.toHaveBeenCalled();
+        expect(result.category).toBe('upcoming');
+        expect(result.earliestDate?.getTime()).toBe(
+          task.scheduledDate?.getTime(),
+        );
+      } finally {
+        addDays.mockRestore();
+      }
+    });
+
+    it('preserves a zero-offset time component in the classification', () => {
+      const now = new Date(2024, 0, 15, 12);
+      const scheduled = new Date(2024, 0, 16, 9, 30);
+      const task = createTask({ scheduledDate: scheduled });
+
+      const result = classifyTask(
+        task,
+        now,
+        warningSettings,
+        classifyContext(now, warningSettings),
+      );
+
+      expect(result.category).toBe('upcoming');
+      expect(result.earliestDate?.getTime()).toBe(scheduled.getTime());
+    });
+
+    it('still applies a non-zero scheduled warning offset', () => {
+      const now = new Date(2024, 0, 15, 12);
+      const settings = {
+        ...warningSettings,
+        defaultScheduledWarningPeriod: 2,
+      };
+      const task = createTask({ scheduledDate: new Date(2024, 0, 16) });
+
+      const result = classifyTask(
+        task,
+        now,
+        settings,
+        classifyContext(now, settings),
+      );
+
+      expect(result.category).toBe('upcoming');
+      expect(result.earliestDate?.getTime()).toBe(
+        new Date(2024, 0, 18).getTime(),
+      );
+    });
+
+    it('matches per-task classifyTask for every task (with warning settings)', () => {
+      const tasks = [
+        createTask({ scheduledDate: new Date(2024, 0, 10) }),
+        createTask({ scheduledDate: new Date(2024, 0, 15) }),
+        createTask({ scheduledDate: new Date(2024, 0, 20, 9, 30) }),
+        createTask({ deadlineDate: new Date(2024, 1, 2) }),
+        createTask({ completed: true, closedDate: new Date(2024, 0, 3) }),
+        createTask({}),
+      ];
+      const now = new Date(2024, 0, 15, 11, 22);
+      const map = classifyAll(tasks, now, warningSettings);
+      expect(map.size).toBe(tasks.length);
+      for (const task of tasks) {
+        const fromMap = map.get(task);
+        const perTask = classifyTask(task, now, warningSettings);
+        expect(fromMap?.category).toBe(perTask.category);
+        expect(fromMap?.earliestDate?.getTime()).toBe(
+          perTask.earliestDate?.getTime(),
+        );
+      }
+    });
+
+    it('fills a caller-provided target map in place and returns it', () => {
+      const tasks = [createTask({ scheduledDate: new Date(2024, 0, 16) })];
+      const target = new Map<Task, TaskClassification>();
+      const result = classifyAll(
+        tasks,
+        new Date(2024, 0, 15),
+        warningSettings,
+        target,
+      );
+      expect(result).toBe(target);
+      expect(result.size).toBe(1);
+      expect(result.has(tasks[0])).toBe(true);
+    });
+
+    it('pins the single `now` semantics: the day boundary is taken per pass', () => {
+      const task = createTask({ scheduledDate: new Date(2024, 0, 16) });
+      // Late on Jan 15 the effective date is upcoming; on Jan 16 it is current.
+      const mapLateDay = classifyAll(
+        [task],
+        new Date(2024, 0, 15, 23, 59),
+        warningSettings,
+      );
+      const mapNextDay = classifyAll(
+        [task],
+        new Date(2024, 0, 16, 0, 0),
+        warningSettings,
+      );
+      expect(mapLateDay.get(task)?.category).toBe('upcoming');
+      expect(mapNextDay.get(task)?.category).toBe('current');
+    });
+  });
 
   describe('Task Classification', () => {
     it('should classify completed tasks as completed regardless of dates', () => {

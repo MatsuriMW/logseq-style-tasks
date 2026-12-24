@@ -1,4 +1,4 @@
-import TodoTracker from '../../main';
+import type TodoTracker from '../../main';
 import { Task } from '../../types/task';
 import { TFile, Notice } from 'obsidian';
 
@@ -90,7 +90,7 @@ export class StatusBarManager {
 
     // Populate the search filter with file name only
     // Omit path filter for files without parent directory
-    const hasParentDirectory = activeFile.path.contains('/');
+    const hasParentDirectory = activeFile.path.includes('/');
     const pathFilter =
       hasParentDirectory && activeFile instanceof TFile
         ? `path:"${activeFile.parent?.path || ''}" `
@@ -102,8 +102,7 @@ export class StatusBarManager {
     // target and the query target are the same leaf. Applying the query via
     // leaves[0] while revealing by sidebar priority could land the filter on
     // an unfocused main-tab task list that the user never sees.
-    const openInNewTab =
-      evt instanceof MouseEvent && (evt.metaKey || evt.ctrlKey);
+    const openInNewTab = !!evt && (evt.metaKey || evt.ctrlKey);
     this.plugin.uiManager
       .showTasksWithQuery(searchQuery, openInNewTab)
       .catch((error) => {

@@ -53,6 +53,7 @@ jest.mock('../src/view/embedded-task-list/code-block-parser', () => ({
       excludeTags: [],
       states: [],
       search: '',
+      searchQuery: '',
     }),
     getSortMethod: jest.fn().mockReturnValue('default'),
     getCompletedSetting: jest.fn().mockReturnValue('showAll'),
@@ -334,6 +335,7 @@ describe('TodoseqCodeBlockProcessor', () => {
           false,
           expect.any(Function),
           expect.any(String),
+          undefined,
         );
       }
     });

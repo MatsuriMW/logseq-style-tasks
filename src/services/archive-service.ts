@@ -1,5 +1,6 @@
 import { KeywordManager } from '../utils/keyword-manager';
 import { RegexCache } from '../utils/regex-cache';
+import { escapeRegExp } from '../utils/patterns';
 import {
   ArchiveStateMapping,
   TaskArchiveSettings,
@@ -56,9 +57,17 @@ export interface ArchivedTaskRecord {
   taskSnapshot: import('../types/task').Task;
 }
 
+export interface ArchiveReferenceFailure {
+  path: string;
+  reference: string;
+  reason?: string;
+}
+
 export interface ArchiveRunResult {
   archived: ArchivedTaskRecord[];
   skipped: { path: string; line: number; reason: ApplySkipReason }[];
+  /** Dependents whose active reference could not be moved to history. */
+  referenceFailures: ArchiveReferenceFailure[];
 }
 
 export interface UndoOutcome {
@@ -70,7 +79,7 @@ export interface UndoOutcome {
  * Reasons a match could not be archived. Narrow rather than `string` so that
  * adding a reason without adding it here is a type error, not a silent drift.
  */
-export type ApplySkipReason = 'stale' | 'apply-failed';
+export type ApplySkipReason = 'stale' | 'apply-failed' | 'blocked';
 
 /**
  * Reasons a journal record could not be undone. Every `skipped.push` in
@@ -85,6 +94,11 @@ export type UndoSkipReason =
   | 'read-failed';
 
 /** Dependencies applyArchives/undoLastRun need, supplied by the wiring layer. */
+export interface ArchiveIncomingReference {
+  dependent: import('../types/task').Task;
+  references: string[];
+}
+
 export interface ApplyArchiveDeps {
   /**
    * Resolve the CURRENT task state for a match (or null if it no longer
@@ -96,8 +110,31 @@ export interface ApplyArchiveDeps {
     line: number,
     cellIndex?: number,
   ) => (ArchiveMatchInput & { rawText: string }) | null;
-  /** Perform the write. Production wiring: TaskUpdateCoordinator.updateTaskState(task, target, 'task-list'). */
-  apply: (task: import('../types/task').Task, target: string) => Promise<void>;
+  /**
+   * Perform the write. Production wiring: TaskUpdateCoordinator.updateTaskState(task, target, 'task-list').
+   * A refusal is a skip, never an archived record: the file did not change.
+   */
+  apply: (
+    task: import('../types/task').Task,
+    target: string,
+  ) => Promise<import('./task-update-coordinator').TaskUpdateOutcome | void>;
+  /**
+   * Move dependents' active references into history after the target is
+   * archived. Called only for a write that actually happened; a failure here
+   * never rolls back the archive.
+   */
+  getIncomingReferences?: (
+    task: import('../types/task').Task,
+  ) =>
+    | readonly ArchiveIncomingReference[]
+    | Promise<readonly ArchiveIncomingReference[]>;
+  migrateDependents?: (
+    task: import('../types/task').Task,
+    incoming: readonly ArchiveIncomingReference[],
+  ) => Promise<{
+    migrated: number;
+    failures: ArchiveReferenceFailure[];
+  }>;
 }
 
 export interface UndoDeps {
@@ -180,7 +217,7 @@ function parseIsoDateLocal(iso: string): Date | null {
  * writes and state-manager access are injected via deps, keeping this
  * class unit-testable without mocks of Obsidian services.
  *
- * Product invariants (plans/011-archive-service-core.md):
+ * Product invariants:
  * - Tasks without a CLOSED date NEVER match (includeNoClosedDate is
  *   reserved; this version always treats it as false).
  * - Only states with an enabled mapping to a VALID archived-group keyword
@@ -297,6 +334,7 @@ export class ArchiveService {
     const archived: ArchivedTaskRecord[] = [];
     const skipped: { path: string; line: number; reason: ApplySkipReason }[] =
       [];
+    const referenceFailures: ArchiveReferenceFailure[] = [];
     try {
       for (const match of matches) {
         const current = deps.getTask(
@@ -313,8 +351,37 @@ export class ArchiveService {
           continue;
         }
         const fullTask = current as import('../types/task').Task;
+        let incoming: readonly ArchiveIncomingReference[] = [];
         try {
-          await deps.apply(fullTask, match.target);
+          incoming = (await deps.getIncomingReferences?.(fullTask)) ?? [];
+        } catch (error) {
+          console.debug(
+            'TODOseq: incoming reference inventory failed for',
+            match.path,
+            match.line,
+            error,
+          );
+        }
+        try {
+          const outcome = await deps.apply(fullTask, match.target);
+          if (outcome?.status === 'refused') {
+            // The blocked-completion gate refused before writing, so this
+            // candidate never became archived and has no journal record.
+            skipped.push({
+              path: match.path,
+              line: match.line,
+              reason: 'blocked',
+            });
+            continue;
+          }
+          if (outcome?.status === 'failed' || outcome?.status === 'not-found') {
+            skipped.push({
+              path: match.path,
+              line: match.line,
+              reason: 'apply-failed',
+            });
+            continue;
+          }
         } catch (error) {
           console.debug(
             'TODOseq: archive apply failed for',
@@ -329,6 +396,22 @@ export class ArchiveService {
           });
           continue;
         }
+        if (deps.migrateDependents) {
+          try {
+            const migration = await deps.migrateDependents(fullTask, incoming);
+            referenceFailures.push(...migration.failures);
+          } catch (error) {
+            referenceFailures.push({
+              path: match.path,
+              reference: match.state,
+              reason:
+                error instanceof Error
+                  ? error.message
+                  : 'Dependent migration failed.',
+            });
+          }
+        }
+
         archived.push({
           path: match.path,
           line: match.line,
@@ -345,7 +428,7 @@ export class ArchiveService {
       this.activeRuns -= 1;
     }
     this.lastRun = archived;
-    return { archived, skipped };
+    return { archived, skipped, referenceFailures };
   }
 
   /**
@@ -453,17 +536,13 @@ export class ArchiveService {
     // The target keyword must appear as a standalone token on the line.
     // Cached: the same target pattern repeats for every record of a run.
     const pattern = this.linePatternCache.get(
-      `(^|\\s|\\[|\\*)${this.escapeRegExp(record.target)}(\\s|\\]|$)`,
+      `(^|\\s|\\[|\\*)${escapeRegExp(record.target)}(\\s|\\]|$)`,
     );
     if (!pattern.test(rawLine)) return false;
     // If the line still matches the ORIGINAL pre-archive shape, it was never
     // actually archived (or was reverted out-of-band) — treat as changed.
     if (rawLine === record.rawTextBefore) return false;
     return true;
-  }
-
-  private escapeRegExp(text: string): string {
-    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
   /** source → first enabled mapping; targets invalid for this vault's keywords are dropped. */

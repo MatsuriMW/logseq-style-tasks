@@ -4,23 +4,19 @@ import {
   KeywordSortConfig,
   CompletedTaskSetting,
   WarningPeriodSettings,
+  classifyAll,
   classifyTask,
+  TaskClassification,
 } from '../../utils/task-sort';
+import { createUrgencyScoreAccessor } from '../../utils/task-urgency';
 import { Task } from '../../types/task';
-import TodoTracker from '../../main';
+import type TodoTracker from '../../main';
 import { KeywordManager } from '../../utils/keyword-manager';
+import type { SortMethod } from '../../utils/task-sort';
+import type { TaskListViewMode } from '../../types/view-state';
 
-export type TaskListViewMode =
-  'showAll' | 'sortCompletedLast' | 'hideCompleted';
-export type SortMethod =
-  | 'default'
-  | 'sortByScheduled'
-  | 'sortByDeadline'
-  | 'sortByClosedDate'
-  | 'sortByStarted'
-  | 'sortByPriority'
-  | 'sortByUrgency'
-  | 'sortByKeyword';
+export type { SortMethod } from '../../utils/task-sort';
+export type { TaskListViewMode } from '../../types/view-state';
 
 /** How many tasks the current view-mode + future-dating filters are hiding. */
 export interface HiddenTaskCounts {
@@ -137,6 +133,7 @@ export class TaskListFilter {
     tasks: Task[],
     mode: TaskListViewMode,
     sortMethod: SortMethod,
+    outClassifications?: Map<Task, TaskClassification>,
   ): Task[] {
     const now = new Date();
 
@@ -156,6 +153,14 @@ export class TaskListFilter {
       keywordConfig = this.getKeywordSortConfig();
     }
 
+    const warningSettings = this.getWarningPeriodSettings();
+    // Optional shared classifications: when the caller will also run the
+    // hidden-count pass (empty-state branch of a refresh), it passes a map
+    // so both passes classify the task set exactly once.
+    if (outClassifications) {
+      classifyAll(tasks, now, warningSettings, outClassifications);
+    }
+
     const sortedTasks = sortTasksWithThreeBlockSystem(
       tasks,
       now,
@@ -163,7 +168,11 @@ export class TaskListFilter {
       completedSetting,
       sortMethod,
       keywordConfig,
-      this.getWarningPeriodSettings(),
+      warningSettings,
+      outClassifications,
+      sortMethod === 'sortByUrgency'
+        ? this.getUrgencyAccessor(tasks)
+        : undefined,
     );
 
     return sortedTasks;
@@ -175,10 +184,15 @@ export class TaskListFilter {
    * invariant holds: transformForView(...).length + future + completed === tasks.length
    *
    * Only call this when the list is empty — it is a full extra pass.
+   *
+   * When `classifications` (the map filled by `transformForView` for the
+   * same task set) is provided, no classification work happens here — the
+   * shared map already covers every task, so the pair runs one pass total.
    */
   countHiddenByFilters(
     tasks: Task[],
     mode: TaskListViewMode,
+    classifications?: Map<Task, TaskClassification>,
   ): HiddenTaskCounts {
     const now = new Date();
     const completedSetting = this.getCompletedSetting(mode);
@@ -189,7 +203,9 @@ export class TaskListFilter {
     let completed = 0;
 
     for (const task of tasks) {
-      const { category } = classifyTask(task, now, warningSettings);
+      const classification = classifications?.get(task);
+      const { category } =
+        classification ?? classifyTask(task, now, warningSettings);
       if (category === 'completed') {
         if (completedSetting === 'hide') completed++;
       } else if (futureSetting === 'hideFuture') {
@@ -212,5 +228,26 @@ export class TaskListFilter {
     }
 
     return this.cachedKeywordConfig;
+  }
+
+  /** One graph read + one score map for this sort pass. */
+  private getUrgencyAccessor(
+    tasks: Task[],
+  ): ((task: Task) => number | null) | undefined {
+    const snapshot = this.plugin.taskDependencyManager?.getSnapshot();
+    const coefficient =
+      this.plugin.vaultScanner?.getUrgencyCoefficients().blocking ?? 0;
+    if (
+      !snapshot?.ready ||
+      !snapshot.blockingKeys ||
+      !Number.isFinite(coefficient) ||
+      coefficient === 0
+    ) {
+      return undefined;
+    }
+    return createUrgencyScoreAccessor(tasks, {
+      blockingKeys: snapshot.blockingKeys,
+      blockingCoefficient: coefficient,
+    });
   }
 }

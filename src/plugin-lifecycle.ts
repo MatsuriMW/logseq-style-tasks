@@ -1,4 +1,4 @@
-import TodoTracker from './main';
+import type TodoTracker from './main';
 import {
   ArchiveDialog,
   showArchiveRunNotice,
@@ -14,14 +14,28 @@ import { TaskParser } from './parser/task-parser';
 import { OrgModeTaskParser } from './parser/org-mode-task-parser';
 import { CodeCommentTaskParser } from './parser/code-comment-task-parser';
 import { ParserRegistry } from './parser/parser-registry';
-import { TASK_VIEW_ICON } from './main';
-import { Editor, MarkdownView, Platform, Notice } from 'obsidian';
+import { TASK_VIEW_ICON } from './utils/constants';
+import {
+  Editor,
+  MarkdownFileInfo,
+  MarkdownView,
+  Platform,
+  Notice,
+  type Command,
+} from 'obsidian';
+import { getTaskKey } from './utils/task-utils';
 import { parseUrgencyCoefficients } from './utils/task-urgency';
 import { ReaderViewFormatter } from './view/markdown-renderers/reader-formatting';
 import { PropertySearchEngine } from './services/property-search-engine';
 import { EventCoordinator } from './services/event-coordinator';
+import { TaskDependencyManager } from './services/task-dependency-manager';
 import { TaskUpdateCoordinator } from './services/task-update-coordinator';
-import { ArchiveService, shouldAutoArchive } from './services/archive-service';
+import {
+  ArchiveService,
+  shouldAutoArchive,
+  type ArchiveReferenceFailure,
+} from './services/archive-service';
+import { Task } from './types/task';
 import { TodoseqCodeBlockProcessor } from './view/embedded-task-list/code-block-processor';
 import { DashboardCodeBlockProcessor } from './view/embedded-dashboard/dashboard-code-block-processor';
 import {
@@ -29,14 +43,84 @@ import {
   smartDateHighlightPlugin,
 } from './view/editor-extensions/smart-date-extension';
 import { LogseqStyle } from './logseq-style';
+import { DisposalRegistry } from './utils/disposal-registry';
+import {
+  addBlockerFromClipboard,
+  copyTaskAnchor,
+  copyTaskId,
+  type IdentityActionResult,
+} from './services/task-identity-actions';
 
 /** Window flag key to detect hot reload vs fresh Obsidian startup */
 const TODOSEQ_HOT_RELOAD_FLAG = '__todoseq_wasUnloaded';
 
+/**
+ * `Command.aliases` ships in Obsidian 1.16.2 but is missing from the
+ * pinned 1.16.0 typings. Older app versions simply ignore the property.
+ */
+type CommandWithAliases = Command & { aliases?: string[] };
+
 export class PluginLifecycleManager {
   private eventCoordinator: EventCoordinator | null = null;
+  /** Debounced promotion pass after a dependency revision. */
+  private promotionTimer: number | null = null;
+  private promotionUnsubscribe: (() => void) | null = null;
+  /** Coalesces dependency-driven UI refreshes per published snapshot. */
+  private dependencyRefreshTimer: number | null = null;
+  /** Bridges task-state publications to the debounced dependency refresh. */
+  private taskStateUnsubscribe: (() => void) | null = null;
+  /** Component teardowns, drained in registration order by onunload. */
+  private disposals = new DisposalRegistry();
 
   constructor(private plugin: TodoTracker) {}
+
+  /**
+   * Register a command, allowing the 1.16.2 `aliases` search terms that the
+   * pinned typings do not declare yet.
+   */
+  private addCommand(command: CommandWithAliases): void {
+    this.plugin.addCommand(command);
+  }
+
+  /**
+   * Register an editor command that runs an identity action on the task under
+   * the cursor. The menu and the command palette share the action functions.
+   */
+  private registerIdentityCommand(
+    id: string,
+    name: string,
+    icon: string,
+    run: (task: Task, writer: TaskWriter) => Promise<IdentityActionResult>,
+    aliases: string[] = [],
+    needsCoordinator = false,
+  ): void {
+    this.addCommand({
+      id,
+      name,
+      icon,
+      aliases,
+      editorCheckCallback: (
+        checking: boolean,
+        editor: Editor,
+        ctx: MarkdownView | MarkdownFileInfo,
+      ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
+        const writer = this.plugin.taskEditor;
+        const task = this.plugin.taskStateManager.findTaskByPathAndLine(
+          ctx.file?.path ?? '',
+          editor.getCursor().line,
+        );
+        if (!writer || !task) return false;
+        if (needsCoordinator && !this.plugin.taskUpdateCoordinator)
+          return false;
+        if (checking) return true;
+        void run(task, writer).then((result) => {
+          new Notice(result.message);
+        });
+        return true;
+      },
+    });
+  }
 
   /**
    * Obsidian lifecycle method called when the plugin is loaded.
@@ -83,7 +167,7 @@ export class PluginLifecycleManager {
       parserRegistry.register(codeCommentParser);
     }
 
-    // VaultScanner - use shared KeywordManager and ChangeTracker from main.ts
+    // VaultScanner - use shared KeywordManager from main.ts
     this.plugin.vaultScanner = new VaultScanner(
       this.plugin,
       this.plugin.settings,
@@ -91,8 +175,45 @@ export class PluginLifecycleManager {
       urgencyCoefficients,
       this.plugin.keywordManager,
       parserRegistry,
-      this.plugin.changeTracker,
     );
+
+    // Dependency state is derived from the central task snapshot. The scanner
+    // supplies its exclusion policy so excluded link targets cannot silently
+    // resolve as missing files.
+    this.plugin.taskDependencyManager = new TaskDependencyManager(
+      this.plugin.taskStateManager,
+      {
+        app: this.plugin.app,
+        isPathExcluded: (path) =>
+          this.plugin.vaultScanner?.isPathExcluded(path) ?? false,
+        getStructuralSettings: () => ({
+          hierarchy:
+            this.plugin.settings.enforceTaskHierarchyDependencies === true,
+          checkbox: this.plugin.settings.enforceCheckboxDependencies === true,
+        }),
+        getStructureEntries: () =>
+          this.plugin.vaultScanner?.getStructuralEntries?.() ?? new Map(),
+        getStructureRevision: () =>
+          this.plugin.vaultScanner?.getStructureRevision?.() ?? 0,
+        onSnapshot: () => this.scheduleDependencySurfaceRefresh(),
+      },
+    );
+    // The dependency graph rebuilds lazily on read. A document edit publishes
+    // its tasks after the editor has already rebuilt decorations, so bridge
+    // that publication to the debounced surface refresh. Otherwise a newly
+    // added BLOCKER keeps its old marker until the next edit.
+    this.taskStateUnsubscribe?.();
+    this.taskStateUnsubscribe = this.plugin.taskStateManager.subscribe(() => {
+      this.scheduleDependencySurfaceRefresh();
+    });
+
+    // Restored archived references become active again in the derived graph.
+    // The source property is repaired after the revision settles, never during
+    // indexing, so a scan cannot trigger a storm of drawer writes.
+    this.promotionUnsubscribe?.();
+    this.promotionUnsubscribe = this.plugin.taskStateManager.subscribe(() => {
+      this.scheduleDependencyPromotions();
+    });
 
     // Initialize property search engine after vault scanner (it polls vault
     // scanner status during init, so the scanner must exist first).
@@ -117,12 +238,12 @@ export class PluginLifecycleManager {
     // Expose EventCoordinator on plugin for other components
     this.plugin.eventCoordinator = this.eventCoordinator;
 
-    // Initialize task update coordinator with shared ChangeTracker
+    // Initialize task update coordinator
     this.plugin.taskUpdateCoordinator = new TaskUpdateCoordinator(
       this.plugin,
       this.plugin.taskStateManager,
       this.plugin.keywordManager,
-      this.plugin.changeTracker,
+      this.plugin.taskDependencyManager,
     );
 
     // Initialize archive service (Auto-Archive engine) — reads the shared
@@ -134,12 +255,6 @@ export class PluginLifecycleManager {
       this.plugin.settings.taskArchive,
     );
 
-    // Initialize embedded task list processor
-    this.plugin.embeddedTaskListProcessor = new TodoseqCodeBlockProcessor(
-      this.plugin,
-    );
-    this.plugin.embeddedTaskListProcessor.registerProcessor();
-
     // Initialize the todoseq-dashboard code block processor (plan 020)
     this.plugin.dashboardProcessor = new DashboardCodeBlockProcessor(
       this.plugin,
@@ -150,6 +265,15 @@ export class PluginLifecycleManager {
       this.plugin,
       this.plugin.vaultScanner.getKeywordManager(),
     );
+
+    // Initialize embedded task list processor after the task writer: its
+    // context menu captures the writer when constructed and hides Copy ID /
+    // Copy anchor without one.
+    this.plugin.embeddedTaskListProcessor = new TodoseqCodeBlockProcessor(
+      this.plugin,
+    );
+    this.plugin.embeddedTaskListProcessor.registerProcessor();
+
     this.plugin.editorKeywordMenu = new EditorKeywordMenu(this.plugin);
     this.plugin.statusBarManager = new StatusBarManager(this.plugin);
     this.plugin.statusBarManager.setupStatusBarItem();
@@ -198,24 +322,49 @@ export class PluginLifecycleManager {
     );
 
     // Add command to show tasks
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'show-task-list',
+      aliases: ['tasks', 'todo'],
       name: 'Show task list',
       icon: 'list-todo',
       callback: () => this.plugin.uiManager.showTasks(),
     });
 
+    // Add command to open the Task List and reveal its issue panel.
+    this.addCommand({
+      id: 'show-task-issues',
+      aliases: ['issues', 'problems'],
+      name: 'Show task issues',
+      icon: 'alert-triangle',
+      callback: () => {
+        void this.plugin.uiManager.showTasks().then(() => {
+          const leaves = this.plugin.app.workspace.getLeavesOfType(
+            TaskListView.viewType,
+          );
+          const view = leaves
+            .map((leaf) => leaf.view)
+            .find(
+              (candidate): candidate is TaskListView =>
+                candidate instanceof TaskListView,
+            );
+          if (view) void view.showTaskIssues();
+        });
+      },
+    });
+
     // Add command to show tasks in a new tab
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'show-task-list-in-new-tab',
+      aliases: ['tasks', 'todo'],
       name: 'Open task list in new tab',
       icon: 'list-todo',
       callback: () => this.plugin.uiManager.showTasksInNewTab(),
     });
 
     // Add command to rescan vault
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'rescan-vault',
+      aliases: ['reindex', 'refresh'],
       name: 'Rescan vault',
       icon: 'refresh-cw',
       callback: async () => {
@@ -223,273 +372,405 @@ export class PluginLifecycleManager {
       },
     });
 
+    // Retry exactly the reference links a transfer could not rewrite.
+    this.addCommand({
+      id: 'retry-task-reference-repair',
+      aliases: ['links', 'repair'],
+      name: 'Retry failed task reference repairs',
+      icon: 'link',
+      checkCallback: (checking: boolean) => {
+        const writer = this.plugin.taskEditor;
+        if (!writer?.hasPendingReferenceRepairs()) return false;
+        if (!checking) {
+          void writer.retryPendingReferenceRepairs().then((reports) => {
+            const failed = reports.reduce(
+              (total, report) => total + report.failed.length,
+              0,
+            );
+            new Notice(
+              failed === 0
+                ? 'Task reference links repaired'
+                : `${failed} reference link(s) still could not be updated`,
+            );
+          });
+        }
+        return true;
+      },
+    });
+
     // Add editor command to toggle task state
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'toggle-task-state',
+      aliases: ['done', 'checkbox'],
       name: 'Toggle task state',
       icon: 'square-check',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleToggleTaskStateAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
+    // Explicit escape hatch for maintenance overrides. Complete anyway from
+    // the task menu and this command are the only bypasses.
+    this.addCommand({
+      id: 'complete-blocked-task',
+      aliases: ['force', 'done'],
+      name: 'Complete anyway (blocked task)',
+      icon: 'unlock',
+      editorCheckCallback: (
+        checking: boolean,
+        editor: Editor,
+        ctx: MarkdownView | MarkdownFileInfo,
+      ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
+        const task = this.plugin.taskStateManager.findTaskByPathAndLine(
+          ctx.file?.path ?? '',
+          editor.getCursor().line,
+        );
+        const manager = this.plugin.taskDependencyManager;
+        if (!task || task.completed || !manager?.isBlocked(getTaskKey(task))) {
+          return false;
+        }
+        if (checking) return true;
+        const coordinator = this.plugin.taskUpdateCoordinator;
+        if (!coordinator) return false;
+        const target =
+          coordinator.stateTransitionManager.getNextCompletedOrArchivedState(
+            task.state,
+          );
+        void coordinator.updateTask({
+          task,
+          type: 'state',
+          source: 'editor',
+          newState: target,
+          forceCompletion: true,
+        });
+        return true;
+      },
+    });
+
+    // Identity actions, shared with the task context menu.
+    this.registerIdentityCommand(
+      'copy-task-id',
+      'Copy task ID',
+      'fingerprint',
+      (task, writer) => copyTaskId(writer, task),
+      ['copy id'],
+    );
+    this.registerIdentityCommand(
+      'copy-task-anchor',
+      'Copy task anchor',
+      'link',
+      (task, writer) => copyTaskAnchor(writer, task),
+      ['copy link'],
+    );
+    this.registerIdentityCommand(
+      'add-copied-link-as-blocker',
+      'Add copied link as blocker',
+      'git-branch',
+      (task) =>
+        addBlockerFromClipboard(
+          {
+            app: this.plugin.app,
+            taskStateManager: this.plugin.taskStateManager,
+            coordinator: this.plugin.taskUpdateCoordinator,
+          },
+          task,
+        ),
+      ['blocker', 'paste link'],
+      true,
+    );
+
     // Add editor command to cycle task state
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'cycle-task-state',
+      aliases: ['next', 'state'],
       name: 'Cycle task state',
       icon: 'circle-check',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleCycleTaskStateAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to add scheduled date
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'add-scheduled-date',
+      aliases: ['schedule'],
       name: 'Add scheduled date',
       icon: 'calendar-clock',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleAddScheduledDateAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to add deadline date
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'add-deadline-date',
+      aliases: ['due'],
       name: 'Add deadline date',
       icon: 'calendar-range',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleAddDeadlineDateAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to add description
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'add-description',
+      aliases: ['details'],
       name: 'Add description',
       icon: 'text',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleAddDescriptionAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to set high priority
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'set-priority-high',
+      aliases: ['priority', 'high'],
       name: 'Set priority high',
       icon: 'chevrons-up',
+      // The handler is async while editorCheckCallback is sync; the cast
+      // preserves the existing fire-and-forget contract (see plan 169 scope).
       editorCheckCallback: ((
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleSetPriorityHighAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       }) as unknown as (
         checking: boolean,
         editor: Editor,
-        ctx: unknown,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => boolean | void,
     });
 
     // Add editor command to set medium priority
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'set-priority-medium',
+      aliases: ['priority', 'medium'],
       name: 'Set priority medium',
       icon: 'chevron-up',
+      // The handler is async while editorCheckCallback is sync; the cast
+      // preserves the existing fire-and-forget contract (see plan 169 scope).
       editorCheckCallback: ((
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleSetPriorityMediumAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       }) as unknown as (
         checking: boolean,
         editor: Editor,
-        ctx: unknown,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => boolean | void,
     });
 
     // Add editor command to set low priority
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'set-priority-low',
+      aliases: ['priority', 'low'],
       name: 'Set priority low',
       icon: 'chevrons-down',
+      // The handler is async while editorCheckCallback is sync; the cast
+      // preserves the existing fire-and-forget contract (see plan 169 scope).
       editorCheckCallback: ((
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleSetPriorityLowAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       }) as unknown as (
         checking: boolean,
         editor: Editor,
-        ctx: unknown,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => boolean | void,
     });
 
     // Add editor command to copy task to today's daily note
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'copy-task-to-today',
+      aliases: ['duplicate', 'today'],
       name: 'Copy task to today',
       icon: 'copy',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleCopyTaskToTodayAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to move task to today's daily note
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'move-task-to-today',
+      aliases: ['today'],
       name: 'Move task to today',
       icon: 'arrow-right',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleMoveTaskToTodayAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to migrate task to today's daily note
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'migrate-task-to-today',
+      aliases: ['migrate', 'today'],
       name: 'Migrate task to today',
       icon: 'arrow-up-right',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleMigrateTaskToTodayAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to open context menu
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'open-context-menu',
+      aliases: ['menu', 'actions'],
       name: 'Open context menu',
       icon: 'square-menu',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleOpenContextMenuAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to open scheduled date picker
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'open-scheduled-date-picker',
+      aliases: ['schedule', 'calendar'],
       name: 'Open scheduled date picker',
       icon: 'calendar-clock',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleOpenScheduledDatePickerAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add editor command to open deadline date picker
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'open-deadline-date-picker',
+      aliases: ['due', 'calendar'],
       name: 'Open deadline date picker',
       icon: 'calendar-range',
       editorCheckCallback: (
         checking: boolean,
         editor: Editor,
-        view: MarkdownView,
+        ctx: MarkdownView | MarkdownFileInfo,
       ) => {
+        if (!(ctx instanceof MarkdownView)) return false;
         return this.plugin.editorController.handleOpenDeadlineDatePickerAtCursor(
           checking,
           editor,
-          view,
+          ctx,
         );
       },
     });
 
     // Add command to open the archive preview dialog
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'archive-completed-tasks',
+      aliases: ['cleanup', 'archive'],
       name: 'Archive completed tasks',
       icon: 'archive',
       callback: () => {
@@ -498,8 +779,9 @@ export class PluginLifecycleManager {
     });
 
     // Add command to undo the most recent archive run (session-scoped)
-    this.plugin.addCommand({
+    this.addCommand({
       id: 'archive-undo-last-run',
+      aliases: ['restore', 'unarchive'],
       name: 'Undo last archive run',
       icon: 'undo-2',
       checkCallback: (checking: boolean) => {
@@ -516,6 +798,10 @@ export class PluginLifecycleManager {
     // Note: TaskListView now subscribes directly to TaskStateManager,
     // but we still refresh UI components that need updates
     this.plugin.vaultScanner.on('scan-started', () => {
+      // A scan invalidates the current dependency snapshot. Incomplete tasks
+      // that name dependencies report "Checking dependencies…" until the
+      // authoritative publication completes.
+      this.plugin.taskDependencyManager?.setValidationReady(false);
       // Refresh all task list views to show "Scanning vault..." message
       // This updates views that have no tasks yet to indicate scan is in progress
       this.plugin.uiManager.refreshOpenTaskListViews().catch((error) => {
@@ -527,6 +813,7 @@ export class PluginLifecycleManager {
     });
 
     this.plugin.vaultScanner.on('scan-completed', () => {
+      this.plugin.taskDependencyManager?.setValidationReady(true);
       // Use setTimeout to ensure tasks are fully set in TaskStateManager before refreshing
       window.setTimeout(() => {
         // Explicitly refresh the TaskListView to ensure it updates
@@ -551,6 +838,12 @@ export class PluginLifecycleManager {
     });
 
     this.plugin.vaultScanner.on('scan-error', (error) => {
+      // Do not leave dependency validation stuck in "checking" after a
+      // definitive scan failure; the retained snapshot remains authoritative.
+      this.plugin.taskDependencyManager?.setValidationReady(true);
+      // Readiness may have changed without a task revision; repaint both
+      // surfaces so scores and blocked markers leave the checking state.
+      this.scheduleDependencySurfaceRefresh();
       console.error('TODOseq: VaultScanner scan error:', error);
     });
 
@@ -626,12 +919,77 @@ export class PluginLifecycleManager {
         console.error('TODOseq: Fatal background scanning error:', err);
       });
     });
+
+    this.registerDisposals();
+  }
+
+  /**
+   * Register every component teardown in the exact order `onunload` used to
+   * perform it. The coordinator's synchronous timer stop stays ahead of the
+   * EventCoordinator await because registration order is drain order.
+   */
+  private registerDisposals(): void {
+    if (this.disposals.disposed || this.disposals.size > 0) return;
+    const d = this.disposals;
+    d.register('embedded task list processor', () =>
+      this.plugin.embeddedTaskListProcessor?.cleanup(),
+    );
+    d.register('embedded dashboard processor', () =>
+      this.plugin.dashboardProcessor?.cleanup(),
+    );
+    d.register('dependency refresh timer', () => {
+      if (this.dependencyRefreshTimer !== null) {
+        window.clearTimeout(this.dependencyRefreshTimer);
+        this.dependencyRefreshTimer = null;
+      }
+    });
+    d.register('task dependency manager', () => {
+      this.plugin.taskDependencyManager?.destroy();
+      this.plugin.taskDependencyManager = null;
+    });
+    d.register('task update coordinator', () => {
+      this.plugin.taskUpdateCoordinator?.destroy();
+      this.plugin.taskUpdateCoordinator = null;
+    });
+    d.register('event coordinator', () => this.eventCoordinator?.destroy());
+    d.register('vault scanner', () => this.plugin.vaultScanner?.destroy());
+    d.register('property search engine', () => {
+      this.plugin.propertySearchEngine?.destroy();
+      this.plugin.propertySearchEngine = null;
+    });
+    d.register('ui manager', () => this.plugin.uiManager?.cleanup());
+    d.register('status bar manager', () => {
+      this.plugin.statusBarManager?.cleanup();
+      this.plugin.statusBarManager = null;
+    });
+    d.register('reader view formatter', () => {
+      this.plugin.readerViewFormatter?.cleanup();
+      this.plugin.readerViewFormatter = null;
+    });
+    d.register('smart date processor', () => {
+      this.plugin.smartDateProcessor?.destroy();
+      this.plugin.smartDateProcessor = null;
+    });
+    d.register('remaining references', () => {
+      this.plugin.taskEditor = null;
+      this.plugin.editorKeywordMenu = null;
+      this.plugin.taskFormatters.clear();
+    });
   }
 
   /**
    * Obsidian lifecycle method called when the plugin is unloaded
    */
   async onunload() {
+    if (this.promotionTimer !== null) {
+      window.clearTimeout(this.promotionTimer);
+      this.promotionTimer = null;
+    }
+    this.promotionUnsubscribe?.();
+    this.promotionUnsubscribe = null;
+    this.taskStateUnsubscribe?.();
+    this.taskStateUnsubscribe = null;
+
     // Set window flag to indicate this was a hot reload (not a fresh startup)
     // This survives the reload because hot reload reuses the same JS context.
     // Checked in onLayoutReady to recreate the task list on reload.
@@ -646,52 +1004,14 @@ export class PluginLifecycleManager {
       leaf.detach();
     }
 
-    // Clean up embedded task list processor
-    if (this.plugin.embeddedTaskListProcessor) {
-      this.plugin.embeddedTaskListProcessor.cleanup();
+    // Drain every registered component teardown in registration (teardown)
+    // order. The registry isolates failures and awaits async disposals.
+    // Registration normally happens at the end of onload; the fallback covers
+    // an unload that arrives before onload finished.
+    if (!this.disposals.disposed && this.disposals.size === 0) {
+      this.registerDisposals();
     }
-
-    // Clean up embedded dashboard processor
-    if (this.plugin.dashboardProcessor) {
-      this.plugin.dashboardProcessor.cleanup();
-    }
-
-    // Clean up EventCoordinator (removes all vault event listeners)
-    await this.eventCoordinator?.destroy();
-
-    // Clean up VaultScanner resources
-    this.plugin.vaultScanner?.destroy();
-
-    // Destroy PropertySearchEngine and clear plugin reference.
-    // The instance is owned by this lifecycle manager - no static singleton to reset.
-    this.plugin.propertySearchEngine?.destroy();
-    this.plugin.propertySearchEngine = null;
-
-    // Clean up UI manager resources
-    this.plugin.uiManager?.cleanup();
-
-    // Clean up status bar manager
-    if (this.plugin.statusBarManager) {
-      this.plugin.statusBarManager.cleanup();
-      this.plugin.statusBarManager = null;
-    }
-
-    // Clean up reader view formatter
-    if (this.plugin.readerViewFormatter) {
-      this.plugin.readerViewFormatter.cleanup();
-      this.plugin.readerViewFormatter = null;
-    }
-
-    // Clean up smart date processor
-    if (this.plugin.smartDateProcessor) {
-      this.plugin.smartDateProcessor.destroy();
-      this.plugin.smartDateProcessor = null;
-    }
-
-    // Clear any remaining references
-    this.plugin.taskEditor = null;
-    this.plugin.editorKeywordMenu = null;
-    this.plugin.taskFormatters.clear();
+    await this.disposals.disposeAll();
   }
 
   /**
@@ -740,11 +1060,203 @@ export class PluginLifecycleManager {
         vaultScanner: scanner,
         saveSettings: () => this.plugin.saveSettings(),
         performUndo: () => this.performArchiveUndo(),
+        retryReferenceRepairs: () => this.retryArchiveReferenceRepairs(),
+        migrateArchivedDependents: (task) =>
+          this.migrateArchivedDependents(task),
         app: this.plugin.app,
       },
       scanner.getKeywordManager(),
     );
     dialog.open();
+  }
+
+  /**
+   * Move one archived task's incoming active references into ARCHIVED_BLOCKER
+   * history. Failures are returned, never thrown: the archive has already
+   * happened and must not be rolled back because a dependent line changed.
+   */
+  private pendingArchiveReferenceRepairs: Array<{
+    dependent: Task;
+    references: string[];
+  }> = [];
+
+  private async migrateArchivedDependents(
+    task: Task,
+    incoming?: readonly { dependent: Task; references: string[] }[],
+  ): Promise<{ migrated: number; failures: ArchiveReferenceFailure[] }> {
+    const manager = this.plugin.taskDependencyManager;
+    const coordinator = this.plugin.taskUpdateCoordinator;
+    if (!manager || !coordinator) return { migrated: 0, failures: [] };
+
+    // The caller must inventory active references before the archive write:
+    // a completed prerequisite has no blocking reason, and once archived it
+    // is no longer in the index.
+    const referencesByDependent =
+      incoming ?? manager.getIncomingActiveReferences(task);
+    const byDependent = new Map<string, { task: Task; references: string[] }>();
+    for (const { dependent, references } of referencesByDependent) {
+      if (references.length > 0) {
+        byDependent.set(getTaskKey(dependent), {
+          task: dependent,
+          references: [...new Set(references)],
+        });
+      }
+    }
+
+    let migrated = 0;
+    const failures: ArchiveReferenceFailure[] = [];
+    const retry: Array<{ dependent: Task; references: string[] }> = [];
+    for (const { task: dependent, references } of byDependent.values()) {
+      try {
+        const result = await coordinator.updateTaskDependency(
+          dependent,
+          'archive',
+          references,
+        );
+        if (result.status === 'applied') {
+          migrated += references.length;
+        } else {
+          retry.push({ dependent, references });
+          for (const reference of references) {
+            failures.push({
+              path: dependent.path,
+              reference,
+              reason:
+                result.status === 'failed' && result.reason
+                  ? result.reason
+                  : result.status,
+            });
+          }
+        }
+      } catch (error) {
+        retry.push({ dependent, references });
+        for (const reference of references) {
+          failures.push({
+            path: dependent.path,
+            reference,
+            reason: error instanceof Error ? error.message : 'write failed',
+          });
+        }
+      }
+    }
+    this.pendingArchiveReferenceRepairs = retry;
+    return { migrated, failures };
+  }
+
+  /** Retry only dependent references that failed in the last archive run. */
+  async retryArchiveReferenceRepairs(): Promise<void> {
+    const pending = this.pendingArchiveReferenceRepairs;
+    if (pending.length === 0) return;
+    const target = pending[0].dependent;
+    this.pendingArchiveReferenceRepairs = [];
+    const result = await this.migrateArchivedDependents(target, pending);
+    new Notice(
+      result.failures.length === 0
+        ? 'Archive dependent references repaired'
+        : `${result.failures.length} dependent reference(s) still could not be updated`,
+    );
+  }
+
+  private scheduleDependencyPromotions(): void {
+    if (this.promotionTimer !== null) return;
+    this.promotionTimer = window.setTimeout(() => {
+      this.promotionTimer = null;
+      void this.promoteArchivedReferences();
+    }, 250);
+  }
+
+  /**
+   * Coalesce UI refresh work after a dependency snapshot publication. A
+   * blocker completed in another file changes derived state without changing
+   * the visible files, so rows, embeds, reader badges and diagnostics must be
+   * refreshed from the publication rather than from a file event.
+   */
+  scheduleDependencySurfaceRefresh(): void {
+    if (!this.plugin.taskDependencyManager) return;
+    if (this.dependencyRefreshTimer !== null) return;
+
+    this.dependencyRefreshTimer = window.setTimeout(() => {
+      const manager = this.plugin.taskDependencyManager;
+      if (!manager) {
+        this.dependencyRefreshTimer = null;
+        return;
+      }
+
+      try {
+        // Pump the lazy graph while the timer is still marked pending, so its
+        // snapshot callback cannot queue an identical second refresh pass.
+        manager.getSnapshot();
+      } finally {
+        this.dependencyRefreshTimer = null;
+      }
+
+      this.plugin.uiManager
+        ?.refreshOpenTaskListViews?.()
+        .catch((error: unknown) => {
+          console.debug('[TODOseq] Failed to refresh task list:', error);
+        });
+      this.plugin.embeddedTaskListProcessor?.refreshAllEmbeddedTaskLists?.();
+      this.plugin.dashboardProcessor?.refreshAllDashboards?.();
+      this.plugin.refreshVisibleEditorDecorations?.();
+      this.plugin.refreshReaderViewFormatter?.();
+    }, 25);
+  }
+
+  /**
+   * Move a restored target's history references back to BLOCKER. Idempotent:
+   * the next pass sees no promotions once the source properties are updated.
+   */
+  async promoteArchivedReferences(): Promise<void> {
+    const manager = this.plugin.taskDependencyManager;
+    const coordinator = this.plugin.taskUpdateCoordinator;
+    const stateManager = this.plugin.taskStateManager;
+    if (!manager || !coordinator || !manager.isValidationReady()) return;
+
+    const promotions = manager.getArchivedReferencePromotions();
+    if (promotions.length === 0) return;
+
+    const byDependent = new Map<string, { task: Task; references: string[] }>();
+    for (const promotion of promotions) {
+      const dependent = stateManager
+        .getTasks()
+        .find((task) => getTaskKey(task) === promotion.dependentKey);
+      if (!dependent) continue;
+      const entry = byDependent.get(promotion.dependentKey) ?? {
+        task: dependent,
+        references: [],
+      };
+      if (!entry.references.includes(promotion.reference)) {
+        entry.references.push(promotion.reference);
+      }
+      byDependent.set(promotion.dependentKey, entry);
+    }
+
+    let changed = false;
+    for (const { task, references } of byDependent.values()) {
+      try {
+        const result = await coordinator.updateTaskDependency(
+          task,
+          'promote',
+          references,
+        );
+        if (result.status === 'applied') {
+          changed = true;
+        } else {
+          console.debug(
+            'TODOseq: archived reference promotion skipped for',
+            task.path,
+            result.status === 'failed' ? result.reason : result.status,
+          );
+        }
+      } catch (error) {
+        console.debug(
+          'TODOseq: archived reference promotion failed for',
+          task.path,
+          error,
+        );
+      }
+    }
+    if (changed) stateManager.notifySubscribers();
   }
 
   /**
@@ -786,18 +1298,39 @@ export class PluginLifecycleManager {
           taskStateManager.findTaskByPathAndLine(path, line, cellIndex),
         apply: (task, target) =>
           coordinator.updateTaskState(task, target, 'task-list'),
+        getIncomingReferences: (task) =>
+          this.plugin.taskDependencyManager?.getIncomingActiveReferences(
+            task,
+          ) ?? [],
+        migrateDependents: (task, incoming) =>
+          this.migrateArchivedDependents(task, incoming),
       });
 
       const archivedCount = result.archived.length;
+      const failureCount = result.referenceFailures.length;
       if (archivedCount === 0) return;
 
+      const failureSentence =
+        failureCount > 0
+          ? ` ${failureCount} dependent reference${
+              failureCount === 1 ? '' : 's'
+            } could not be updated.`
+          : '';
       showArchiveRunNotice(
         `Logseq Style Tasks auto-archived ${archivedCount} task${
           archivedCount === 1 ? '' : 's'
-        }`,
+        }.${failureSentence}`,
         {
-          actionLabel: service.hasUndoableRun() ? 'Undo' : undefined,
-          onAction: () => void this.performArchiveUndo(),
+          actionLabel:
+            failureCount > 0
+              ? 'Retry repairs'
+              : service.hasUndoableRun()
+                ? 'Undo'
+                : undefined,
+          onAction:
+            failureCount > 0
+              ? () => void this.retryArchiveReferenceRepairs()
+              : () => void this.performArchiveUndo(),
           timeoutMs: 10_000,
         },
       );

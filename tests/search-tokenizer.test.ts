@@ -83,11 +83,32 @@ describe('SearchTokenizer', () => {
       });
     });
 
-    it('does not match lowercase or/and as operators', () => {
-      const tokens = tokenize('hello or world');
-      expect(tokens).toHaveLength(3);
-      expect(tokens[1].type).toBe('word');
-      expect(tokens[1].value).toBe('or');
+    it('matches lowercase and uppercase or/and as operators', () => {
+      const lower = tokenize('hello or world');
+      expect(lower[1].type).toBe('or');
+      expect(lower[1].value).toBe('or');
+
+      const upper = tokenize('hello OR world');
+      expect(upper[1].type).toBe('or');
+      expect(upper[1].value).toBe('or');
+
+      const mixed = tokenize('todo and done AND cancelled');
+      expect(mixed[1].type).toBe('and');
+      expect(mixed[3].type).toBe('and');
+    });
+
+    it('word boundaries prevent matching inside words', () => {
+      // "panda" contains "and"; "orbit" contains "or" — neither is an operator.
+      const tokens = tokenize('panda orbit');
+      expect(tokens).toHaveLength(2);
+      expect(tokens.every((t) => t.type === 'word')).toBe(true);
+    });
+
+    it('a quoted "or" is a phrase, never an operator', () => {
+      const tokens = tokenize('"or"');
+      expect(tokens).toHaveLength(1);
+      expect(tokens[0].type).toBe('phrase');
+      expect(tokens[0].value).toBe('or');
     });
 
     it('tokenizes parentheses', () => {
@@ -244,11 +265,10 @@ describe('SearchTokenizer', () => {
       expect(tokens[1].value).toBe('my-folder');
     });
 
-    it('skips lone double-quote character that does not match any pattern', () => {
-      const tokens = tokenize('hello"world');
-      expect(tokens).toHaveLength(2);
-      expect(tokens[0].value).toBe('hello');
-      expect(tokens[1].value).toBe('world');
+    it('rejects an unterminated double quote instead of skipping it', () => {
+      expect(() => tokenize('hello"world')).toThrow(
+        'Unterminated quoted string',
+      );
     });
 
     it('tokenizes property with quoted key and unquoted value', () => {
@@ -402,7 +422,7 @@ describe('SearchTokenizer', () => {
       expect(SearchTokenizer.getBindingPower('or')).toBe(60);
     });
 
-    it('returns default binding power 50 for all other types', () => {
+    it('returns conjunction binding power 80 for adjacency and other types', () => {
       const defaultTypes: SearchToken['type'][] = [
         'word',
         'phrase',
@@ -415,7 +435,7 @@ describe('SearchTokenizer', () => {
         'rparen',
       ];
       for (const type of defaultTypes) {
-        expect(SearchTokenizer.getBindingPower(type)).toBe(50);
+        expect(SearchTokenizer.getBindingPower(type)).toBe(80);
       }
     });
   });

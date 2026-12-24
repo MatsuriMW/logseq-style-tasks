@@ -1,4 +1,6 @@
 import { DateUtils } from './date-utils';
+import type { PropertyQueryDescriptor } from '../search/search-types';
+import { foldSearchText } from './search-text';
 
 /**
  * Utility class for evaluating property values in search queries.
@@ -6,6 +8,98 @@ import { DateUtils } from './date-utils';
  * previously duplicated between PropertySearchEngine and SearchEvaluator.
  */
 export class PropertyEvaluator {
+  /** Frontmatter keys selected by a filter key, honouring quoted-key exactness. */
+  static matchingKeys(
+    frontmatter: Record<string, unknown>,
+    descriptor: PropertyQueryDescriptor,
+    caseSensitive: boolean,
+  ): string[] {
+    if (descriptor.keyExact || descriptor.exact || caseSensitive) {
+      return Object.prototype.hasOwnProperty.call(frontmatter, descriptor.key)
+        ? [descriptor.key]
+        : [];
+    }
+    const foldedKey = foldSearchText(descriptor.key);
+    return Object.keys(frontmatter).filter(
+      (key) => foldSearchText(key) === foldedKey,
+    );
+  }
+
+  /** True when a scalar or array element satisfies the filter value. */
+  static matchesPropertyValue(
+    value: unknown,
+    descriptor: PropertyQueryDescriptor,
+    caseSensitive: boolean,
+  ): boolean {
+    if (descriptor.kind === 'existence') return true;
+    if (descriptor.kind === 'null') return value === null;
+    // A literal null is presence-only; it must not match text through the
+    // "[object Null]" coercion used for plain objects below.
+    if (value === null) return false;
+
+    const search = descriptor.value;
+    if (descriptor.exact) {
+      if (typeof value === 'string') return value === search;
+      if (
+        typeof value === 'number' ||
+        typeof value === 'boolean' ||
+        (typeof value === 'object' && value !== null)
+      ) {
+        const text =
+          value instanceof Date
+            ? value.toISOString()
+            : String(Object.prototype.toString.call(value));
+        return text === search;
+      }
+      return false;
+    }
+
+    if (typeof value === 'string') {
+      return caseSensitive
+        ? value.includes(search)
+        : foldSearchText(value).includes(foldSearchText(search));
+    }
+    if (typeof value === 'number') {
+      const numeric = Number(search);
+      return !isNaN(numeric) && value === numeric;
+    }
+    if (typeof value === 'boolean') {
+      return String(value) === search.toLowerCase();
+    }
+
+    // Objects keep the established "[object Object]" contract.
+    const text =
+      value instanceof Date
+        ? value.toISOString()
+        : String(Object.prototype.toString.call(value));
+    return caseSensitive
+      ? text.includes(search)
+      : foldSearchText(text).includes(foldSearchText(search));
+  }
+
+  /**
+   * Evaluate a structured property filter against one frontmatter object.
+   * Shared by the indexed engine and the metadata-cache fallback so both
+   * paths keep presence, null, empty string and quoted exactness distinct.
+   */
+  static matchesPropertyFilter(
+    frontmatter: Record<string, unknown>,
+    descriptor: PropertyQueryDescriptor,
+    caseSensitive: boolean,
+  ): boolean {
+    const keys = this.matchingKeys(frontmatter, descriptor, caseSensitive);
+    if (keys.length === 0) return false;
+    if (descriptor.kind === 'existence') return true;
+
+    return keys.some((key) => {
+      const value = frontmatter[key];
+      const values = Array.isArray(value) ? value : [value];
+      return values.some((item) =>
+        this.matchesPropertyValue(item, descriptor, caseSensitive),
+      );
+    });
+  }
+
   /**
    * Parse a property value as a date
    * Handles Date instances, strings, and objects with date property
@@ -22,6 +116,31 @@ export class PropertyEvaluator {
       const parsed = this.parseDateForComparison(propValue);
       if (parsed) {
         return parsed;
+      }
+
+      // Obsidian's "Date & time" properties (and many other tools) store a
+      // full timestamp: 2026-05-13T10:00, with optional seconds and offset.
+      // A date filter asks which day the value falls on, so take the calendar
+      // date as written — never convert through the timezone, or the same note
+      // would match a different day per reader.
+      const dateTimeMatch = propValue
+        .trim()
+        .match(
+          /^(\d{4})-(\d{2})-(\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/,
+        );
+      if (dateTimeMatch) {
+        const [, yearText, monthText, dayText] = dateTimeMatch;
+        const year = Number(yearText);
+        const month = Number(monthText);
+        const day = Number(dayText);
+        const date = DateUtils.createDate(year, month - 1, day);
+        // createDate normalizes overflow (2026-02-30 -> March 2), so validate
+        // the components: an impossible date must fail closed like a query.
+        return date.getFullYear() === year &&
+          date.getMonth() === month - 1 &&
+          date.getDate() === day
+          ? date
+          : null;
       }
 
       // Try DateUtils.parseDateValue for more complex formats

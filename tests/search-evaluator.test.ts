@@ -8,6 +8,7 @@ import { Task } from '../src/types/task';
 import { TodoTrackerSettings } from '../src/settings/settings-types';
 import { PropertySearchEngine } from '../src/services/property-search-engine';
 import { TFile } from 'obsidian';
+import { TAG_PATTERN } from '../src/utils/patterns';
 import { createBaseTask, createBaseSettings } from './helpers/test-helper';
 
 // Helper to parse search query into AST node
@@ -148,6 +149,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         mockEngine,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -183,6 +186,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -218,6 +223,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -253,6 +260,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -288,6 +297,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -323,6 +334,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -358,6 +371,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -393,6 +408,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -428,6 +445,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -463,6 +482,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -498,6 +519,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -534,6 +557,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -569,6 +594,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -601,6 +628,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -965,6 +994,23 @@ describe('SearchEvaluator - Comprehensive', () => {
       const result = await SearchEvaluator.evaluate(node, task, false);
       expect(result).toBe(false);
     });
+
+    it('matches tags when the shared pattern was left mid-scan', async () => {
+      // Rendering a task whose text ends with a tag leaves TAG_PATTERN's
+      // lastIndex at the end of that string, and matchAll copies the offset it
+      // is given. A tag filter must not depend on what has been rendered.
+      const node = parseQuery('tag:#urgent');
+      const task = createBaseTask({
+        rawText: 'TODO task #urgent',
+        text: 'task',
+      });
+      TAG_PATTERN.lastIndex = 'TODO task #urgent'.length;
+      try {
+        expect(await SearchEvaluator.evaluate(node, task, false)).toBe(true);
+      } finally {
+        TAG_PATTERN.lastIndex = 0;
+      }
+    });
   });
 
   describe('Content Filter Evaluation', () => {
@@ -1296,11 +1342,158 @@ describe('SearchEvaluator - Comprehensive', () => {
       expect(result).toBe(true);
     });
 
+    it('matches a normalized phrase that straddles a stripped marker', async () => {
+      // Stripping removes tokens from the MIDDLE of the line, so `text` is not
+      // always a contiguous substring of `rawText`. The normalized text is
+      // indexed alongside the raw line, which is what makes this phrase match.
+      const task = createBaseTask({
+        rawText: '- TODO ship [#A] the release',
+        text: 'ship the release',
+        path: 'notes/test.md',
+      });
+      // Matches because it lives in the task text.
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'ship the release' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+      // A phrase straddling the stripped priority token: only `text` holds it.
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'phrase', value: 'ship the release' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+      // The stripped marker chars stay searchable via rawText, so nothing that
+      // was findable before has become unfindable.
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: '#A' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+    });
+
     it('should include filename from path', async () => {
       const task = createBaseTask({ path: 'notes/folder/test.md' });
       const node = { type: 'term', value: 'test' };
       const result = await SearchEvaluator.evaluate(node, task, false);
       expect(result).toBe(true);
+    });
+
+    it('does not match a trailing block anchor', async () => {
+      const task = createBaseTask({
+        rawText: '- [ ] TODO Check docs ^todoseq-abc123',
+        text: 'Check docs',
+        embedReference: '^todoseq-abc123',
+        path: 'notes/test.md',
+      });
+
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'todoseq' },
+          task,
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'abc123' },
+          task,
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'phrase', value: 'todoseq' },
+          task,
+          false,
+        ),
+      ).toBe(false);
+      // The task text itself still matches.
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'Check docs' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+    });
+
+    it('keeps the rest of the raw line searchable when an anchor is stripped', async () => {
+      const task = createBaseTask({
+        rawText: '- [ ] TODO [#A] Ship release ^todoseq-abc123',
+        text: 'Ship release',
+        embedReference: '^todoseq-abc123',
+        path: 'notes/test.md',
+      });
+
+      // Markers outside the anchor stay findable via the raw line.
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: '#A' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'todoseq' },
+          task,
+          false,
+        ),
+      ).toBe(false);
+    });
+
+    it('does not match a trailing block anchor left in normalized text', async () => {
+      // Code-comment and Org parsers keep the anchor in `task.text`.
+      const task = createBaseTask({
+        rawText:
+          '// TODO #3dprinting reinstall [[Klipper]] for Ender 3 V2 ^todoseq-d7cea537',
+        text: '#3dprinting reinstall [[Klipper]] for Ender 3 V2 ^todoseq-d7cea537',
+        path: 'notes/test.ts',
+      });
+
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'todoseq' },
+          task,
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'd7cea537' },
+          task,
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: 'Klipper' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+    });
+
+    it('still matches a caret in ordinary task text (not an anchor)', async () => {
+      const task = createBaseTask({
+        rawText: 'TODO price 5^2 dollars',
+        text: 'price 5^2 dollars',
+        path: 'notes/test.md',
+      });
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term', value: '5^2' },
+          task,
+          false,
+        ),
+      ).toBe(true);
     });
   });
 
@@ -1393,6 +1586,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         mockEngine,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -1429,7 +1624,7 @@ describe('SearchEvaluator - Comprehensive', () => {
     // Regression guard: previously SearchEvaluator.getApp had a
     // window.todoSeqPlugin fallback. After that path was removed,
     // the property-filter fallback must NOT consult the window global.
-    it('should not consult window.todoSeqPlugin when settings.app is missing', async () => {
+    it('should not consult window.todoSeqPlugin when no app is supplied', async () => {
       const poisonedApp = {
         vault: {
           getAbstractFileByPath: jest.fn(() => {
@@ -2643,6 +2838,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         mockEngine,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2678,6 +2875,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2713,6 +2912,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2748,6 +2949,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -2783,6 +2986,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2818,6 +3023,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2853,6 +3060,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2888,6 +3097,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2923,6 +3134,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2958,6 +3171,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -2993,6 +3208,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3029,6 +3246,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3064,6 +3283,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3093,6 +3314,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -3173,6 +3396,35 @@ describe('SearchEvaluator - Comprehensive', () => {
       const node = { type: 'term' as const, value: 'full' };
       const result = await SearchEvaluator.evaluate(node, task, false);
       expect(result).toBe(true);
+    });
+
+    it('should lose no matches when task text is folded into rawText', async () => {
+      const task = createBaseTask({
+        rawText: '- [#A] TODO ship the release now ^abc123',
+        text: 'ship the release now',
+        path: 'notes/test.md',
+      });
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term' as const, value: 'ship the release' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'phrase' as const, value: 'ship the' },
+          task,
+          false,
+        ),
+      ).toBe(true);
+      expect(
+        await SearchEvaluator.evaluate(
+          { type: 'term' as const, value: '#A' },
+          task,
+          false,
+        ),
+      ).toBe(true);
     });
 
     it('should include filename from path', async () => {
@@ -3261,6 +3513,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -3296,6 +3550,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         true,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3331,6 +3587,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         true,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3366,6 +3624,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3403,6 +3663,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3440,6 +3702,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3475,6 +3739,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3510,6 +3776,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3545,6 +3813,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3580,6 +3850,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -3617,6 +3889,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3652,6 +3926,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -3689,6 +3965,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3725,6 +4003,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });
@@ -3760,6 +4040,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3795,6 +4077,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3831,6 +4115,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3866,6 +4152,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(true);
     });
@@ -3972,6 +4260,8 @@ describe('SearchEvaluator - Comprehensive', () => {
         false,
         settings,
         null,
+        undefined,
+        mockApp,
       );
       expect(result).toBe(false);
     });

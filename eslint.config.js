@@ -1,5 +1,4 @@
 import obsidianmd from 'eslint-plugin-obsidianmd';
-import tsparser from '@typescript-eslint/parser';
 import tseslint from 'typescript-eslint';
 import prettier from 'eslint-plugin-prettier';
 import eslintConfigPrettier from 'eslint-config-prettier';
@@ -12,6 +11,7 @@ export default [
       'manifest.json',
       'versions.json',
       'scripts/**',
+      'demos/**',
       '.*/**',
       'examples/**',
       'docs/**',
@@ -29,14 +29,23 @@ export default [
       'obsidianmd/no-view-references-in-plugin': 'off',
       'obsidianmd/no-unsupported-api': 'off',
       'obsidianmd/prefer-file-manager-trash-file': 'off',
+      // Off on purpose: all DOM/Node checks must use native `instanceof` — the
+      // plugin rule only understands the deprecated wrapper. Native
+      // `instanceof` is cross-window only for Node/UIEvent derivatives
+      // (Obsidian 1.16), so the classes that still are not are banned below.
       'obsidianmd/prefer-instanceof': 'off',
-      'obsidianmd/hardcoded-config-path': 'off',
+    },
+  },
+  {
+    files: ['src/utils/patterns.ts'],
+    rules: {
+      'obsidianmd/regex-lookbehind': 'off',
     },
   },
   {
     files: ['src/**/*.ts'],
     languageOptions: {
-      parser: tsparser,
+      parser: tseslint.parser,
       parserOptions: {
         sourceType: 'module',
         project: ['./tsconfig.json'],
@@ -55,13 +64,36 @@ export default [
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unsafe-assignment': 'warn',
       'no-useless-assignment': 'off',
-      'preserve-caught-error': 'off',
       'obsidianmd/no-plugin-as-component': 'error',
       'obsidianmd/no-view-references-in-plugin': 'error',
       'obsidianmd/no-unsupported-api': 'error',
       'obsidianmd/prefer-create-el': 'warn',
       'obsidianmd/prefer-file-manager-trash-file': 'warn',
-      'obsidianmd/prefer-instanceof': 'error',
+      'obsidianmd/ui/sentence-case': [
+        'error',
+        {
+          // DESCRIPTION: is a case-sensitive syntax token the parser matches
+          // exactly; it is echoed into the UI verbatim, not prose.
+          ignoreRegex: ['^DESCRIPTION:$'],
+        },
+      ],
+      // New code must use native `instanceof`, never the deprecated
+      // Node.instanceOf() helper — and never native `instanceof` for the
+      // classes that only match within one window.
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[property.name='instanceOf']",
+          message:
+            'Use native `instanceof`; Node.instanceOf() is deprecated since 1.16.',
+        },
+        {
+          selector:
+            "BinaryExpression[operator='instanceof'][right.name=/^(File|Blob|DOMRect|URL)$/]",
+          message:
+            'Native `instanceof` does not match File, Blob, DOMRect or URL across windows (Obsidian 1.16). Use that object’s own window constructor, e.g. `doc.defaultView!.File`, or a duck-typed check.',
+        },
+      ],
     },
   },
   {
@@ -69,7 +101,7 @@ export default [
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
       ...tseslint.configs.disableTypeChecked.languageOptions,
-      parser: tsparser,
+      parser: tseslint.parser,
       globals: {
         describe: 'readonly',
         it: 'readonly',
@@ -98,6 +130,8 @@ export default [
       'obsidianmd/no-global-this': 'off',
       'obsidianmd/prefer-active-doc': 'off',
       'obsidianmd/prefer-window-timers': 'off',
+      'obsidianmd/no-misused-promises': 'off',
+      'obsidianmd/no-await-chainable': 'off',
       'obsidianmd/ui/sentence-case': 'off',
     },
   },

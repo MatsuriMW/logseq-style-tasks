@@ -1,6 +1,9 @@
 import { PluginLifecycleManager } from '../src/plugin-lifecycle';
 import { PropertySearchEngine } from '../src/services/property-search-engine';
+import { TaskWriter } from '../src/services/task-writer';
+import { TodoseqCodeBlockProcessor } from '../src/view/embedded-task-list/code-block-processor';
 import { createBaseSettings } from './helpers/test-helper';
+import { MarkdownView } from 'obsidian';
 
 // Mock obsidian
 jest.mock('obsidian', () => ({
@@ -43,9 +46,11 @@ jest.mock('../src/main', () => ({
     keywordManager = {};
     taskStateManager = {
       getTasks: jest.fn().mockReturnValue([]),
+      getCommittedTasks: jest.fn().mockReturnValue([]),
+      getRevision: jest.fn().mockReturnValue(0),
+      getCommittedRevision: jest.fn().mockReturnValue(0),
       subscribe: jest.fn().mockReturnValue(jest.fn()),
     };
-    changeTracker = {};
     vaultScanner = null;
     propertySearchEngine = null;
     eventCoordinator = null;
@@ -73,7 +78,7 @@ jest.mock('../src/main', () => ({
     refreshAllTaskListViews = jest.fn();
     updateTaskListViewSettings = jest.fn();
     updateTaskUpdateCoordinatorSettings = jest.fn();
-    updateTaskWriterKeywordManager = jest.fn();
+    replaceKeywordManager = jest.fn();
     register = jest.fn();
     registerEditorExtension = jest.fn();
     registerView = jest.fn();
@@ -175,6 +180,7 @@ jest.mock('../src/services/event-coordinator', () => ({
 jest.mock('../src/services/task-update-coordinator', () => ({
   TaskUpdateCoordinator: jest.fn().mockImplementation(function () {
     this.updateTaskByPath = jest.fn().mockResolvedValue(undefined);
+    this.destroy = jest.fn();
   }),
 }));
 
@@ -231,9 +237,12 @@ describe('PluginLifecycleManager', () => {
       keywordManager: {},
       taskStateManager: {
         getTasks: jest.fn().mockReturnValue([]),
+        getCommittedTasks: jest.fn().mockReturnValue([]),
+        getRevision: jest.fn().mockReturnValue(0),
+        getCommittedRevision: jest.fn().mockReturnValue(0),
         subscribe: jest.fn().mockReturnValue(jest.fn()),
+        findTaskByPathAndLine: jest.fn().mockReturnValue(undefined),
       },
-      changeTracker: {},
       vaultScanner: null,
       propertySearchEngine: null,
       eventCoordinator: null,
@@ -261,7 +270,7 @@ describe('PluginLifecycleManager', () => {
       refreshAllTaskListViews: jest.fn(),
       updateTaskListViewSettings: jest.fn(),
       updateTaskUpdateCoordinatorSettings: jest.fn(),
-      updateTaskWriterKeywordManager: jest.fn(),
+      replaceKeywordManager: jest.fn(),
       register: jest.fn(),
       registerEditorExtension: jest.fn(),
       registerView: jest.fn(),
@@ -306,6 +315,115 @@ describe('PluginLifecycleManager', () => {
       expect(pluginMock.taskUpdateCoordinator).not.toBeNull();
     });
 
+    it('creates the task writer before the embedded task list processor', async () => {
+      await lifecycleManager.onload();
+
+      // The embedded task list's context menu captures the writer when it is
+      // constructed, so the writer must exist first or Copy ID / Copy anchor
+      // are missing until the next settings change.
+      const writerOrder = (TaskWriter as unknown as jest.Mock).mock
+        .invocationCallOrder[0];
+      const processorOrder = (TodoseqCodeBlockProcessor as unknown as jest.Mock)
+        .mock.invocationCallOrder[0];
+      expect(writerOrder).toBeLessThan(processorOrder);
+    });
+
+    it('schedules a dependency refresh when the task state publishes', async () => {
+      await lifecycleManager.onload();
+      const schedule = jest.spyOn(
+        lifecycleManager as unknown as {
+          scheduleDependencySurfaceRefresh: () => void;
+        },
+        'scheduleDependencySurfaceRefresh',
+      );
+      schedule.mockImplementation(() => undefined);
+
+      try {
+        const subscribe = pluginMock.taskStateManager as {
+          subscribe: jest.Mock;
+        };
+        subscribe.subscribe.mock.calls.forEach((call) => {
+          (call[0] as () => void)();
+        });
+
+        expect(schedule).toHaveBeenCalledTimes(1);
+      } finally {
+        schedule.mockRestore();
+      }
+    });
+
+    it('pumps the dependency snapshot before refreshing surfaces', () => {
+      const manager = { getSnapshot: jest.fn() };
+      pluginMock.taskDependencyManager = manager;
+      const refreshEditor = pluginMock.refreshVisibleEditorDecorations as {
+        mockClear: () => void;
+        mock: {
+          calls: unknown[][];
+          invocationCallOrder: number[];
+        };
+      };
+      refreshEditor.mockClear();
+      const pendingTimers: Array<{ callback: () => void; delay?: number }> = [];
+      const setTimeoutSpy = jest
+        .spyOn(window, 'setTimeout')
+        .mockImplementation(((
+          ...args: Parameters<typeof window.setTimeout>
+        ) => {
+          const [callback, delay] = args;
+          if (typeof callback === 'function') {
+            pendingTimers.push({ callback, delay });
+          }
+          return pendingTimers.length;
+        }) as typeof window.setTimeout);
+
+      try {
+        (
+          lifecycleManager as unknown as {
+            scheduleDependencySurfaceRefresh: () => void;
+          }
+        ).scheduleDependencySurfaceRefresh();
+        const refresh = pendingTimers.find((timer) => timer.delay === 25);
+        expect(refresh).toBeDefined();
+        refresh!.callback();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+
+      expect(manager.getSnapshot).toHaveBeenCalledTimes(1);
+      expect(refreshEditor.mock.calls).toHaveLength(1);
+      expect(manager.getSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+        refreshEditor.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('restores readiness and refreshes surfaces after a scan error', async () => {
+      await lifecycleManager.onload();
+      const scanner = pluginMock.vaultScanner as { on: jest.Mock };
+      const errorHandler = scanner.on.mock.calls.find(
+        ([event]) => event === 'scan-error',
+      )?.[1] as ((error: Error) => void) | undefined;
+      expect(errorHandler).toBeDefined();
+
+      const manager = pluginMock.taskDependencyManager as {
+        setValidationReady: (ready: boolean) => void;
+      };
+      const setReady = jest.spyOn(manager, 'setValidationReady');
+      const schedule = jest.spyOn(
+        lifecycleManager,
+        'scheduleDependencySurfaceRefresh',
+      );
+      schedule.mockImplementation(() => undefined);
+
+      try {
+        errorHandler!(new Error('scan failed'));
+        expect(setReady).toHaveBeenCalledWith(true);
+        expect(schedule).toHaveBeenCalledTimes(1);
+      } finally {
+        setReady.mockRestore();
+        schedule.mockRestore();
+      }
+    });
+
     it('should initialize embedded task list processor', async () => {
       await lifecycleManager.onload();
       expect(pluginMock.embeddedTaskListProcessor).not.toBeNull();
@@ -322,6 +440,142 @@ describe('PluginLifecycleManager', () => {
       const calls = (pluginMock.addCommand as jest.Mock).mock.calls;
       // Should have multiple commands
       expect(calls.length).toBeGreaterThan(5);
+    });
+
+    it('registers 1.16.2 search aliases for every command', async () => {
+      await lifecycleManager.onload();
+      const calls = (pluginMock.addCommand as jest.Mock).mock.calls;
+      const aliasesById = new Map<string, string[] | undefined>(
+        calls.map((call) => {
+          const command = call[0] as { id: string; aliases?: string[] };
+          return [command.id, command.aliases];
+        }),
+      );
+
+      const expected: Record<string, string[]> = {
+        'show-task-list': ['tasks', 'todo'],
+        'show-task-issues': ['issues', 'problems'],
+        'show-task-list-in-new-tab': ['tasks', 'todo'],
+        'rescan-vault': ['reindex', 'refresh'],
+        'retry-task-reference-repair': ['links', 'repair'],
+        'toggle-task-state': ['done', 'checkbox'],
+        'complete-blocked-task': ['force', 'done'],
+        'cycle-task-state': ['next', 'state'],
+        'add-scheduled-date': ['schedule'],
+        'add-deadline-date': ['due'],
+        'add-description': ['details'],
+        'set-priority-high': ['priority', 'high'],
+        'set-priority-medium': ['priority', 'medium'],
+        'set-priority-low': ['priority', 'low'],
+        'copy-task-to-today': ['duplicate', 'today'],
+        'move-task-to-today': ['today'],
+        'migrate-task-to-today': ['migrate', 'today'],
+        'open-context-menu': ['menu', 'actions'],
+        'open-scheduled-date-picker': ['schedule', 'calendar'],
+        'open-deadline-date-picker': ['due', 'calendar'],
+        'archive-completed-tasks': ['cleanup', 'archive'],
+        'archive-undo-last-run': ['restore', 'unarchive'],
+        'copy-task-id': ['copy id'],
+        'copy-task-anchor': ['copy link'],
+        'add-copied-link-as-blocker': ['blocker', 'paste link'],
+      };
+
+      for (const [id, aliases] of Object.entries(expected)) {
+        expect(aliasesById.get(id)).toEqual(aliases);
+      }
+
+      // Fork registers toggle-important and toggle-urgent without upstream aliases.
+      const forkCommandIds = new Set(['toggle-important', 'toggle-urgent']);
+      const upstreamAliases = [...aliasesById.entries()].filter(
+        ([id]) => !forkCommandIds.has(id),
+      );
+      expect(upstreamAliases).toHaveLength(Object.keys(expected).length);
+      for (const [, aliases] of upstreamAliases) {
+        expect(aliases).toBeDefined();
+        expect(aliases).toEqual(aliases!.map((alias) => alias.toLowerCase()));
+      }
+    });
+
+    it('names the blocked-completion override Complete anyway (plan 138)', async () => {
+      await lifecycleManager.onload();
+      const calls = (pluginMock.addCommand as jest.Mock).mock.calls;
+      const override = calls.find(
+        (call) => (call[0] as { id: string }).id === 'complete-blocked-task',
+      );
+      expect(override).toBeDefined();
+      // One name everywhere; the id is unchanged so existing hotkeys work.
+      expect((override![0] as { name: string }).name).toBe(
+        'Complete anyway (blocked task)',
+      );
+    });
+
+    it('registers the identity commands and disables them without a task', async () => {
+      await lifecycleManager.onload();
+      const calls = (pluginMock.addCommand as jest.Mock).mock.calls;
+      const expected: Record<string, string> = {
+        'copy-task-id': 'Copy task ID',
+        'copy-task-anchor': 'Copy task anchor',
+        'add-copied-link-as-blocker': 'Add copied link as blocker',
+      };
+
+      for (const [id, name] of Object.entries(expected)) {
+        const command = calls.find(
+          (call) => (call[0] as { id: string }).id === id,
+        )?.[0] as {
+          name: string;
+          editorCheckCallback: (
+            checking: boolean,
+            editor: { getCursor: () => { line: number } },
+            ctx: unknown,
+          ) => boolean;
+        };
+        expect(command).toBeDefined();
+        expect(command.name).toBe(name);
+
+        const view = new (MarkdownView as unknown as new () => object)();
+        expect(
+          command.editorCheckCallback(
+            false,
+            { getCursor: () => ({ line: 0 }) },
+            view,
+          ),
+        ).toBe(false);
+      }
+    });
+
+    it('keeps the coordinator requirement for the blocker identity command', async () => {
+      await lifecycleManager.onload();
+      const calls = (pluginMock.addCommand as jest.Mock).mock.calls;
+      const command = calls.find(
+        (call) =>
+          (call[0] as { id: string }).id === 'add-copied-link-as-blocker',
+      )?.[0] as {
+        editorCheckCallback: (
+          checking: boolean,
+          editor: { getCursor: () => { line: number } },
+          ctx: unknown,
+        ) => boolean;
+      };
+
+      (
+        pluginMock.taskStateManager as {
+          findTaskByPathAndLine: jest.Mock;
+        }
+      ).findTaskByPathAndLine.mockReturnValue({ path: 'note.md', line: 0 });
+      (pluginMock as { taskEditor: unknown }).taskEditor = {};
+
+      const editor = { getCursor: () => ({ line: 0 }) };
+      const view = new (MarkdownView as unknown as new () => object)();
+
+      // Without the coordinator the command must not run...
+      (pluginMock as { taskUpdateCoordinator: unknown }).taskUpdateCoordinator =
+        null;
+      expect(command.editorCheckCallback(true, editor, view)).toBe(false);
+
+      // ...and it must run once the coordinator exists.
+      (pluginMock as { taskUpdateCoordinator: unknown }).taskUpdateCoordinator =
+        {};
+      expect(command.editorCheckCallback(true, editor, view)).toBe(true);
     });
 
     it('should add settings tab', async () => {
@@ -341,6 +595,42 @@ describe('PluginLifecycleManager', () => {
       expect(
         (pluginMock.uiManager as any).setupTaskKeywordContextMenu,
       ).toHaveBeenCalled();
+    });
+  });
+
+  describe('archive reference retry', () => {
+    it('retries only the failed dependent and clears the queue', async () => {
+      const updateTaskDependency = jest
+        .fn()
+        .mockResolvedValueOnce({ status: 'failed', reason: 'locked' })
+        .mockResolvedValueOnce({ status: 'applied' });
+      const plugin = (lifecycleManager as unknown as { plugin: any }).plugin;
+      plugin.taskDependencyManager = {
+        getIncomingActiveReferences: jest.fn().mockReturnValue([]),
+      };
+      plugin.taskUpdateCoordinator = { updateTaskDependency };
+      const dependent = { path: 'dependent.md', line: 0 };
+
+      const first = await (
+        lifecycleManager as unknown as {
+          migrateArchivedDependents: (
+            task: unknown,
+            incoming: unknown,
+          ) => Promise<{ failures: unknown[] }>;
+        }
+      ).migrateArchivedDependents({} as never, [
+        { dependent, references: ['blocker'] },
+      ]);
+      expect(first.failures).toHaveLength(1);
+
+      await lifecycleManager.retryArchiveReferenceRepairs();
+      expect(updateTaskDependency).toHaveBeenNthCalledWith(
+        2,
+        dependent,
+        'archive',
+        ['blocker'],
+      );
+      expect(updateTaskDependency).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -376,6 +666,39 @@ describe('PluginLifecycleManager', () => {
       await lifecycleManager.onunload();
 
       expect(eventCoordinatorMock.destroy).toHaveBeenCalled();
+    });
+
+    it('destroys and clears the task update coordinator before async teardown', async () => {
+      const coordinatorMock = { destroy: jest.fn() };
+      (pluginMock as any).taskUpdateCoordinator = coordinatorMock;
+      let resolveDestroy: () => void = () => undefined;
+      const eventCoordinatorMock = {
+        destroy: jest.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveDestroy = resolve;
+            }),
+        ),
+      };
+      (lifecycleManager as any).eventCoordinator = eventCoordinatorMock;
+
+      const unload = lifecycleManager.onunload();
+
+      expect(coordinatorMock.destroy).toHaveBeenCalledTimes(1);
+      expect((pluginMock as any).taskUpdateCoordinator).toBeNull();
+
+      resolveDestroy();
+      await unload;
+    });
+
+    it('destroys the coordinator only once across repeated unloads', async () => {
+      const coordinatorMock = { destroy: jest.fn() };
+      (pluginMock as any).taskUpdateCoordinator = coordinatorMock;
+
+      await lifecycleManager.onunload();
+      await lifecycleManager.onunload();
+
+      expect(coordinatorMock.destroy).toHaveBeenCalledTimes(1);
     });
 
     it('should destroy vault scanner', async () => {

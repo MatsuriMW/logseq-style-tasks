@@ -10,10 +10,17 @@ import { CHECKBOX_DETECTION_REGEX } from '../utils/patterns';
  */
 export class TaskStateManager {
   private _tasks: Task[] = [];
+  /**
+   * Persisted task truth for dependency evaluation. UI updates may move ahead
+   * of this snapshot; it advances only when a write, scan or recovery commits.
+   */
+  private _committedTasks: Task[] = [];
   private subscribers = new Set<(tasks: Task[]) => void | Promise<void>>();
   private isNotifying = false;
   private pendingNotification = false;
   private keywordManager: KeywordManager;
+  private _revision = 0;
+  private _committedRevision = 0;
 
   constructor(keywordManager: KeywordManager) {
     this.keywordManager = keywordManager;
@@ -25,6 +32,18 @@ export class TaskStateManager {
 
   setKeywordManager(keywordManager: KeywordManager): void {
     this.keywordManager = keywordManager;
+    this._revision++;
+    this._committedRevision++;
+  }
+
+  /** Monotonic revision for derived consumers. */
+  getRevision(): number {
+    return this._revision;
+  }
+
+  /** Monotonic revision of the persisted task snapshot. */
+  getCommittedRevision(): number {
+    return this._committedRevision;
   }
 
   /**
@@ -46,6 +65,56 @@ export class TaskStateManager {
    */
   setTasks(tasks: Task[]): void {
     this._tasks = tasks;
+    this._committedTasks = [...tasks];
+    this._revision++;
+    this._committedRevision++;
+    this.notifySubscribers();
+  }
+
+  /**
+   * Publish scanner rows for specific paths without copying optimistic rows
+   * from unrelated paths into committed truth.
+   */
+  setTasksForPaths(tasks: Task[], paths: Iterable<string>): void {
+    const replacedPaths = new Set(paths);
+    this._tasks = tasks;
+    this._committedTasks = [
+      ...this._committedTasks.filter((task) => !replacedPaths.has(task.path)),
+      ...tasks.filter((task) => replacedPaths.has(task.path)),
+    ];
+    this._revision++;
+    this._committedRevision++;
+    this.notifySubscribers();
+  }
+
+  /**
+   * Advance committed truth for specific paths without replacing a newer
+   * visible projection. Used when a failed-write recovery finishes after a
+   * successor request has taken over the file.
+   */
+  setCommittedTasksForPaths(tasks: Task[], paths: Iterable<string>): void {
+    const replacedPaths = new Set(paths);
+    this._committedTasks = [
+      ...this._committedTasks.filter((task) => !replacedPaths.has(task.path)),
+      ...tasks.filter((task) => replacedPaths.has(task.path)),
+    ];
+    this._committedRevision++;
+    this.notifySubscribers();
+  }
+
+  /**
+   * Publish a scanner result while retaining committed rows for paths whose
+   * writes were in flight during the scan.
+   */
+  setTasksFromScan(tasks: Task[], preservedPaths: Iterable<string>): void {
+    const preserved = new Set(preservedPaths);
+    this._tasks = tasks;
+    this._committedTasks = [
+      ...this._committedTasks.filter((task) => preserved.has(task.path)),
+      ...tasks.filter((task) => !preserved.has(task.path)),
+    ];
+    this._revision++;
+    this._committedRevision++;
     this.notifySubscribers();
   }
 
@@ -62,11 +131,22 @@ export class TaskStateManager {
   }
 
   /**
+   * Get the persisted tasks used for dependency authorization.
+   * Unlike getTasks(), this deliberately excludes optimistic projections.
+   */
+  getCommittedTasks(): Task[] {
+    return [...this._committedTasks];
+  }
+
+  /**
    * Update tasks with a transformation function.
    * @param updater Function that receives current tasks and returns new tasks
    */
   updateTasks(updater: (tasks: Task[]) => Task[]): void {
     this._tasks = updater(this._tasks);
+    this._committedTasks = [...this._tasks];
+    this._revision++;
+    this._committedRevision++;
     this.notifySubscribers();
   }
 
@@ -76,6 +156,9 @@ export class TaskStateManager {
    */
   addTask(task: Task): void {
     this._tasks.push(task);
+    this._committedTasks.push(task);
+    this._revision++;
+    this._committedRevision++;
     this.notifySubscribers();
   }
 
@@ -83,9 +166,24 @@ export class TaskStateManager {
    * Remove tasks matching a predicate.
    * @param predicate Function that returns true for tasks to remove
    */
-  removeTasks(predicate: (task: Task) => boolean): void {
+  removeTasks(predicate: (task: Task) => boolean, commit = true): void {
     this._tasks = this._tasks.filter((task) => !predicate(task));
+    if (commit) {
+      this._committedTasks = this._committedTasks.filter(
+        (task) => !predicate(task),
+      );
+      this._committedRevision++;
+    }
+    this._revision++;
     this.notifySubscribers();
+  }
+
+  /** Advance only the committed snapshot after a persisted removal. */
+  removeCommittedTasks(predicate: (task: Task) => boolean): void {
+    this._committedTasks = this._committedTasks.filter(
+      (task) => !predicate(task),
+    );
+    this._committedRevision++;
   }
 
   /**
@@ -99,15 +197,46 @@ export class TaskStateManager {
   adjustLineIndices(path: string, fromLine: number, delta: number): void {
     if (delta === 0) return;
 
-    let adjusted = false;
-    for (const task of this._tasks) {
-      if (task.path === path && task.line >= fromLine) {
+    const adjustedObjects = new Set<Task>();
+    const adjust = (task: Task): boolean => {
+      if (adjustedObjects.has(task)) return false;
+      adjustedObjects.add(task);
+      if (task.path !== path) return false;
+
+      let adjusted = false;
+      if (task.line >= fromLine) {
         task.line += delta;
         adjusted = true;
       }
+
+      if (task.subtaskSpan) {
+        if (fromLine <= task.subtaskSpan.start) {
+          task.subtaskSpan.start += delta;
+          task.subtaskSpan.end += delta;
+          adjusted = true;
+        } else if (fromLine <= task.subtaskSpan.end) {
+          task.subtaskSpan.end += delta;
+          adjusted = true;
+        }
+
+        if (task.subtaskSpan.end < task.subtaskSpan.start) {
+          task.subtaskSpan = undefined;
+        }
+      }
+      return adjusted;
+    };
+
+    let adjusted = false;
+    for (const task of this._tasks) {
+      adjusted = adjust(task) || adjusted;
+    }
+    for (const task of this._committedTasks) {
+      adjusted = adjust(task) || adjusted;
     }
 
     if (adjusted) {
+      this._revision++;
+      this._committedRevision++;
       this.notifySubscribers();
     }
   }
@@ -123,16 +252,25 @@ export class TaskStateManager {
     line: number,
     cellIndex?: number,
   ): Task | null {
-    const foundTask =
-      this._tasks.find(
+    return this.findTaskIn(this._tasks, path, line, cellIndex);
+  }
+
+  private findTaskIn(
+    tasks: readonly Task[],
+    path: string,
+    line: number,
+    cellIndex?: number,
+  ): Task | null {
+    return (
+      tasks.find(
         (t) =>
           t.path === path &&
           t.line === line &&
           (cellIndex === undefined
             ? true
             : t.tableCell?.cellIndex === cellIndex),
-      ) || null;
-    return foundTask;
+      ) || null
+    );
   }
 
   /**
@@ -178,7 +316,7 @@ export class TaskStateManager {
     updates: Partial<Task>,
     cellIndex?: number,
   ): boolean {
-    const existingTask = this.findTaskByPathAndLine(path, line, cellIndex);
+    const existingTask = this.findTaskIn(this._tasks, path, line, cellIndex);
     if (!existingTask) {
       return false;
     }
@@ -193,22 +331,106 @@ export class TaskStateManager {
     const isCompleted =
       updates.completed !== undefined ? updates.completed : wasCompleted;
 
-    this._tasks[index] = {
+    const updatedTask: Task = {
       ...existingTask,
       ...updates,
       ...('text' in updates ? { textDisplay: undefined } : {}),
       _lastUpdateTime: Date.now(),
     };
+    this._tasks[index] = updatedTask;
+    this._revision++;
 
-    // Update parent subtask counts if completion status changed
     if (wasCompleted !== isCompleted) {
       this.updateParentSubtaskCountsForTask(
         existingTask,
         wasCompleted,
         isCompleted,
+        this._tasks,
       );
     }
 
+    // The committed snapshot advances with persisted updates. If the task was
+    // optimistically re-added after an archive, it may not be present yet.
+    const committedTask = this.findTaskIn(
+      this._committedTasks,
+      path,
+      line,
+      cellIndex,
+    );
+    if (committedTask) {
+      const committedIndex = this._committedTasks.indexOf(committedTask);
+      const committedWasCompleted = committedTask.completed;
+      const committedIsCompleted =
+        updates.completed !== undefined
+          ? updates.completed
+          : committedWasCompleted;
+      this._committedTasks[committedIndex] = {
+        ...committedTask,
+        ...updates,
+        ...('text' in updates ? { textDisplay: undefined } : {}),
+        _lastUpdateTime: Date.now(),
+      };
+      if (committedWasCompleted !== committedIsCompleted) {
+        this.updateParentSubtaskCountsForTask(
+          committedTask,
+          committedWasCompleted,
+          committedIsCompleted,
+          this._committedTasks,
+        );
+      }
+    } else {
+      this._committedTasks.push(updatedTask);
+    }
+    this._committedRevision++;
+
+    return true;
+  }
+
+  /**
+   * Advance only the committed dependency snapshot from a persisted write.
+   * Used when a newer request already owns the visible projection for the file.
+   */
+  commitTaskByPathAndLine(
+    path: string,
+    line: number,
+    updates: Partial<Task>,
+    cellIndex?: number,
+    fallbackTask?: Task,
+  ): boolean {
+    const existing = this.findTaskIn(
+      this._committedTasks,
+      path,
+      line,
+      cellIndex,
+    );
+    const task = existing ?? fallbackTask;
+    if (!task) return false;
+
+    const index = this._committedTasks.indexOf(task);
+    const wasCompleted = task.completed;
+    const isCompleted =
+      updates.completed !== undefined ? updates.completed : wasCompleted;
+    const updatedTask: Task = {
+      ...task,
+      ...updates,
+      ...('text' in updates ? { textDisplay: undefined } : {}),
+      _lastUpdateTime: Date.now(),
+    };
+
+    if (index === -1) {
+      this._committedTasks.push(updatedTask);
+    } else {
+      this._committedTasks[index] = updatedTask;
+    }
+    if (wasCompleted !== isCompleted) {
+      this.updateParentSubtaskCountsForTask(
+        task,
+        wasCompleted,
+        isCompleted,
+        this._committedTasks,
+      );
+    }
+    this._committedRevision++;
     return true;
   }
 
@@ -238,20 +460,30 @@ export class TaskStateManager {
     // Update using path+line lookup for safety. When the task is not in the
     // manager (e.g. it was removed on archive because archived tasks are not
     // collected, and this call is the undo/re-add), re-add it so views and
-    // the archive dialog see it again.
+    // the archive dialog see it again. The committed snapshot is deliberately
+    // untouched until the matching write succeeds.
     const existing = this.findTaskByPathAndLine(
       task.path,
       task.line,
       task.tableCell?.cellIndex,
     );
     if (existing) {
-      // Note: updateTaskByPathAndLine already handles parent subtask count updates
-      this.updateTaskByPathAndLine(
-        task.path,
-        task.line,
-        updates,
-        task.tableCell?.cellIndex,
-      );
+      const index = this._tasks.indexOf(existing);
+      const wasCompleted = existing.completed;
+      const updatedTask: Task = {
+        ...existing,
+        ...updates,
+        _lastUpdateTime: Date.now(),
+      };
+      this._tasks[index] = updatedTask;
+      if (wasCompleted !== isCompleted) {
+        this.updateParentSubtaskCountsForTask(
+          existing,
+          wasCompleted,
+          isCompleted,
+          this._tasks,
+        );
+      }
     } else {
       this._tasks.push({
         ...task,
@@ -260,7 +492,9 @@ export class TaskStateManager {
       });
     }
 
-    // Notify subscribers of the change
+    // Notify subscribers of the UI change without advancing the committed
+    // dependency snapshot.
+    this._revision++;
     this.notifySubscribers();
 
     return newLine;
@@ -287,6 +521,9 @@ export class TaskStateManager {
    */
   clearTasks(): void {
     this._tasks = [];
+    this._committedTasks = [];
+    this._revision++;
+    this._committedRevision++;
     this.notifySubscribers();
   }
 
@@ -315,20 +552,35 @@ export class TaskStateManager {
    * @param parentTask The potential parent task
    * @returns true if task is a subtask of parentTask
    */
+  /** Count quote nesting markers at the start of an indent string. */
+  private getQuoteLevel(indent: string): number {
+    return (indent.match(/>/g) ?? []).length;
+  }
+
   private isSubtaskOf(task: Task, parentTask: Task): boolean {
-    const parentIndent = parentTask.indent;
-    const taskIndent = task.indent;
-
-    // Handle quoted lines - extract quote prefix separately
-    const parentQuotePrefix = parentIndent.match(/^(>\s*)+/)?.[0] ?? '';
-    const taskQuotePrefix = taskIndent.match(/^(>\s*)+/)?.[0] ?? '';
-
-    // Check if both are in the same quote nesting level
-    if (parentQuotePrefix !== taskQuotePrefix) {
+    // Source bounds are the authority. Without a parsed span there is no
+    // trustworthy evidence that this task is a child of the candidate.
+    if (!parentTask.subtaskSpan) return false;
+    if (!CHECKBOX_DETECTION_REGEX.test(task.rawText.trimStart())) return false;
+    if (
+      task.line < parentTask.subtaskSpan.start ||
+      task.line > parentTask.subtaskSpan.end
+    ) {
       return false;
     }
 
-    // Get the actual whitespace indent (without quote prefix)
+    const parentIndent = parentTask.indent;
+    const taskIndent = task.indent;
+
+    // Compare nesting depth, not the exact prefix: a checkbox-only line and
+    // its quoted parent can carry different trailing spaces after '>'.
+    if (this.getQuoteLevel(parentIndent) !== this.getQuoteLevel(taskIndent)) {
+      return false;
+    }
+
+    const parentQuotePrefix = parentIndent.match(/^(>\s*)+/)?.[0] ?? '';
+    const taskQuotePrefix = taskIndent.match(/^(>\s*)+/)?.[0] ?? '';
+
     const parentWhitespaceIndent = parentIndent.substring(
       parentQuotePrefix.length,
     );
@@ -336,17 +588,14 @@ export class TaskStateManager {
 
     const parentIndentLength = this.getIndentLength(parentWhitespaceIndent);
     const taskIndentLength = this.getIndentLength(taskWhitespaceIndent);
+    const parentHasCheckbox = CHECKBOX_DETECTION_REGEX.test(
+      parentTask.rawText.trimStart(),
+    );
 
-    // Check if parent has a checkbox
-    const parentHasCheckbox = CHECKBOX_DETECTION_REGEX.test(parentTask.rawText);
-
-    // If parent has a checkbox, subtask must be more indented
-    // If parent doesn't have a checkbox, subtask can be at same or greater indentation
     if (parentHasCheckbox) {
       return taskIndentLength > parentIndentLength;
-    } else {
-      return taskIndentLength >= parentIndentLength;
     }
+    return taskIndentLength >= parentIndentLength;
   }
 
   /**
@@ -361,32 +610,20 @@ export class TaskStateManager {
    * @returns Array of parent tasks (ordered from immediate to root)
    */
   private findParentTasks(task: Task): Task[] {
-    // Get all tasks in the same file, sorted by line number
-    const tasksInFile = this._tasks
-      .filter((t) => t.path === task.path && t.line < task.line)
-      .sort((a, b) => a.line - b.line);
+    return this.findParentTasksIn(this._tasks, task);
+  }
 
-    const parents: Task[] = [];
-    let currentTask = task;
+  private findParentTasksIn(tasks: readonly Task[], task: Task): Task[] {
+    if (!CHECKBOX_DETECTION_REGEX.test(task.rawText.trimStart())) return [];
 
-    // Walk backwards through tasks to find the parent chain
-    for (let i = tasksInFile.length - 1; i >= 0; i--) {
-      const potentialParent = tasksInFile[i];
-
-      // Check if this task is a parent of the current task
-      if (this.isSubtaskOf(currentTask, potentialParent)) {
-        parents.push(potentialParent);
-        currentTask = potentialParent;
-
-        // If we've found a task with no indent (root level), stop searching
-        if (this.getIndentLength(currentTask.indent) === 0) {
-          break;
-        }
-      }
-    }
-
-    // Return parents ordered from immediate to root (reverse of insertion order)
-    return parents;
+    return tasks
+      .filter(
+        (candidate) =>
+          candidate.path === task.path &&
+          candidate.line < task.line &&
+          this.isSubtaskOf(task, candidate),
+      )
+      .sort((a, b) => b.line - a.line);
   }
 
   /**
@@ -400,8 +637,9 @@ export class TaskStateManager {
     parentTask: Task,
     wasCompleted: boolean,
     isCompleted: boolean,
+    tasks: Task[] = this._tasks,
   ): void {
-    const index = this._tasks.indexOf(parentTask);
+    const index = tasks.indexOf(parentTask);
     if (index === -1) return;
 
     const updatedTask = { ...parentTask };
@@ -418,7 +656,7 @@ export class TaskStateManager {
       updatedTask.subtaskCompletedCount += 1;
     }
 
-    this._tasks[index] = updatedTask;
+    tasks[index] = updatedTask;
   }
 
   /**
@@ -432,10 +670,11 @@ export class TaskStateManager {
     task: Task,
     wasCompleted: boolean,
     isCompleted: boolean,
+    tasks: Task[] = this._tasks,
   ): void {
-    const parentTasks = this.findParentTasks(task);
+    const parentTasks = this.findParentTasksIn(tasks, task);
     for (const parent of parentTasks) {
-      this.updateParentSubtaskCounts(parent, wasCompleted, isCompleted);
+      this.updateParentSubtaskCounts(parent, wasCompleted, isCompleted, tasks);
     }
   }
 
@@ -453,54 +692,39 @@ export class TaskStateManager {
     line: number,
     indent: string,
   ): Task[] {
-    const tasksInFile = this._tasks
-      .filter((t) => t.path === filePath && t.line < line)
-      .sort((a, b) => a.line - b.line);
+    const taskQuoteLevel = this.getQuoteLevel(indent);
+    const taskQuotePrefix = indent.match(/^(>\s*)+/)?.[0] ?? '';
+    const taskWhitespaceIndent = indent.substring(taskQuotePrefix.length);
+    const taskIndentLength = this.getIndentLength(taskWhitespaceIndent);
 
-    const parents: Task[] = [];
-    let currentIndent = indent;
-    let currentIndentLength = this.getIndentLength(indent);
-
-    for (let i = tasksInFile.length - 1; i >= 0; i--) {
-      const potentialParent = tasksInFile[i];
-
-      const parentIndent = potentialParent.indent;
-      const parentQuotePrefix = parentIndent.match(/^(>\s*)+/)?.[0] ?? '';
-      const taskQuotePrefix = currentIndent.match(/^(>\s*)+/)?.[0] ?? '';
-
-      if (parentQuotePrefix !== taskQuotePrefix) {
-        continue;
-      }
-
-      const parentWhitespaceIndent = parentIndent.substring(
-        parentQuotePrefix.length,
-      );
-      const parentIndentLength = this.getIndentLength(parentWhitespaceIndent);
-
-      const parentHasCheckbox = CHECKBOX_DETECTION_REGEX.test(
-        potentialParent.rawText,
-      );
-
-      let isParent = false;
-      if (parentHasCheckbox) {
-        isParent = currentIndentLength > parentIndentLength;
-      } else {
-        isParent = currentIndentLength >= parentIndentLength;
-      }
-
-      if (isParent) {
-        parents.push(potentialParent);
-
-        if (this.getIndentLength(parentWhitespaceIndent) === 0) {
-          break;
+    return this._tasks
+      .filter((candidate) => {
+        if (candidate.path !== filePath || candidate.line >= line) return false;
+        if (!candidate.subtaskSpan) return false;
+        if (
+          line < candidate.subtaskSpan.start ||
+          line > candidate.subtaskSpan.end
+        ) {
+          return false;
         }
 
-        currentIndent = parentIndent;
-        currentIndentLength = parentIndentLength;
-      }
-    }
+        const parentQuotePrefix = candidate.indent.match(/^(>\s*)+/)?.[0] ?? '';
+        if (this.getQuoteLevel(candidate.indent) !== taskQuoteLevel) {
+          return false;
+        }
 
-    return parents;
+        const parentIndentLength = this.getIndentLength(
+          candidate.indent.substring(parentQuotePrefix.length),
+        );
+        const parentHasCheckbox = CHECKBOX_DETECTION_REGEX.test(
+          candidate.rawText,
+        );
+
+        return parentHasCheckbox
+          ? taskIndentLength > parentIndentLength
+          : taskIndentLength >= parentIndentLength;
+      })
+      .sort((a, b) => b.line - a.line);
   }
 
   /**
@@ -546,6 +770,7 @@ export class TaskStateManager {
     }
 
     if (shouldNotify && parentTasks.length > 0) {
+      this._revision++;
       this.notifySubscribers();
     }
   }

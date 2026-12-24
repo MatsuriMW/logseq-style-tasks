@@ -6,6 +6,8 @@ import {
 } from './aggregation';
 import { DashboardParameters } from './dashboard-parser';
 import { TodoTrackerSettings } from '../../settings/settings-types';
+import { buildNoMatchCopy } from '../task-list/empty-state-copy';
+import { renderEmptyStateView } from '../components/empty-state-view';
 
 /**
  * Renderer for todoseq-dashboard cards (plan 020).
@@ -69,6 +71,13 @@ const NEUTRAL_LADDER = [
   'var(--color-pink)',
   'var(--color-yellow)',
 ];
+
+/** Two-bucket dependency grouping: the exception carries the warning hue. */
+export function blockedGroupColor(key: string): string {
+  return key === 'blocked:true'
+    ? 'color-mix(in srgb, var(--color-orange) 65%, var(--background-secondary))'
+    : 'color-mix(in srgb, var(--text-muted) 45%, var(--background-secondary))';
+}
 
 /** Accent steps for color: mono (N% accent over the well background). */
 const MONO_STEPS = [100, 82, 64, 46, 30];
@@ -359,7 +368,7 @@ export class DashboardRenderer {
       });
     }
     if (result.total === 0 || result.groups.length === 0) {
-      this.renderEmptyState(strip);
+      this.renderEmptyState(strip, Boolean(params.searchQuery));
       renderedKeys.set(strip, '');
       return;
     }
@@ -404,7 +413,7 @@ export class DashboardRenderer {
     options: DashboardRenderOptions = {},
   ): void {
     if (result.total === 0 || (result.groups.length === 0 && !result.days)) {
-      this.renderEmptyState(contentRoot);
+      this.renderEmptyState(contentRoot, Boolean(params.searchQuery));
       renderedKeys.set(contentRoot, '');
       return;
     }
@@ -537,7 +546,7 @@ export class DashboardRenderer {
     const ringWrap = wrap.createDiv({
       cls: 'todoseq-dashboard-donut-ring-wrap',
     });
-    const svg = document.createElementNS(SVG_NAMESPACE, 'svg');
+    const svg = contentRoot.ownerDocument.createElementNS(SVG_NAMESPACE, 'svg');
     svg.setAttribute('class', 'todoseq-dashboard-donut-ring');
     svg.setAttribute('viewBox', `0 0 ${DONUT_SIZE} ${DONUT_SIZE}`);
     svg.setAttribute('role', 'img');
@@ -559,7 +568,10 @@ export class DashboardRenderer {
     visible.forEach((group) => {
       const share = group.count / arcDenominator;
       const arc = Math.max(0, share * DONUT_CIRCUMFERENCE - DONUT_GAP);
-      const circle = document.createElementNS(SVG_NAMESPACE, 'circle');
+      const circle = contentRoot.ownerDocument.createElementNS(
+        SVG_NAMESPACE,
+        'circle',
+      );
       circle.setAttribute('cx', String(DONUT_SIZE / 2));
       circle.setAttribute('cy', String(DONUT_SIZE / 2));
       circle.setAttribute('r', String(DONUT_RADIUS));
@@ -593,7 +605,7 @@ export class DashboardRenderer {
       cls: 'todoseq-dashboard-donut-total',
       text: String(result.total),
     });
-    center.createDiv({ cls: 'todoseq-dashboard-donut-unit', text: 'tasks' });
+    center.createDiv({ cls: 'todoseq-dashboard-donut-unit', text: 'Tasks' });
 
     const legend = wrap.createDiv({ cls: 'todoseq-dashboard-legend' });
     result.groups.forEach((group) => {
@@ -775,20 +787,16 @@ export class DashboardRenderer {
     scale.createSpan({ text: 'MORE' });
   }
 
-  private renderEmptyState(contentRoot: HTMLElement): void {
-    const empty = contentRoot.createDiv({ cls: 'todoseq-dashboard-empty' });
-    const icon = empty.createDiv({ cls: 'todoseq-dashboard-empty-icon' });
-    setIcon(icon, 'search');
-    // Mockup layout: icon left, title + hint stacked to the right of it
-    const text = empty.createDiv({ cls: 'todoseq-dashboard-empty-text' });
-    text.createDiv({
-      cls: 'todoseq-dashboard-empty-title',
-      text: 'No tasks match',
-    });
-    text.createDiv({
-      cls: 'todoseq-dashboard-empty-hint',
-      text: "Nothing in the vault matches this dashboard's search. Adjust the query, or add matching tasks.",
-    });
+  private renderEmptyState(
+    contentRoot: HTMLElement,
+    hasSearchQuery: boolean,
+  ): void {
+    // One copy source and one presentation shared with the embedded task
+    // list and the Task List (plan 138).
+    renderEmptyStateView(
+      contentRoot,
+      buildNoMatchCopy({ hasSearchQuery, surface: 'dashboard' }),
+    );
   }
 
   // ------------------------------------------------------------------
@@ -921,7 +929,10 @@ export class DashboardRenderer {
         `circle[data-key="${group.key}"]`,
       );
       if (!circle) {
-        circle = document.createElementNS(SVG_NAMESPACE, 'circle');
+        circle = contentRoot.ownerDocument.createElementNS(
+          SVG_NAMESPACE,
+          'circle',
+        );
         circle.setAttribute('cx', String(DONUT_SIZE / 2));
         circle.setAttribute('cy', String(DONUT_SIZE / 2));
         circle.setAttribute('r', String(DONUT_RADIUS));
@@ -988,7 +999,7 @@ export class DashboardRenderer {
         event,
       );
     };
-    el.addEventListener('click', (event) => open(event as MouseEvent));
+    el.addEventListener('click', (event) => open(event));
     el.addEventListener('keydown', (event: KeyboardEvent) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
@@ -1150,6 +1161,11 @@ export class DashboardRenderer {
           DATE_BUCKET_COLORS[group.key] ??
           NEUTRAL_LADDER[index % NEUTRAL_LADDER.length]
         );
+      case 'blocked':
+        if (group.key.endsWith(':none') || group.key === 'more') {
+          return 'var(--text-faint)';
+        }
+        return blockedGroupColor(group.key);
       case 'tag':
       case 'keyword':
       default:

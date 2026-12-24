@@ -1,5 +1,6 @@
-import TodoTracker from '../../main';
+import type TodoTracker from '../../main';
 import { Task } from '../../types/task';
+import type { DependencyIssue } from '../../types/task-dependency';
 import { TaskParser } from '../../parser/task-parser';
 import { VaultScanner } from '../../services/vault-scanner';
 import { stripMarkdownForDisplay } from '../../utils/task-utils';
@@ -8,22 +9,36 @@ import {
   createSettingsChangeDetector,
   SettingsChangeDetector,
 } from '../../utils/settings-utils';
-import { PRIORITY_TOKEN_REGEX } from '../../utils/patterns';
-import { getPriorityLevelName } from '../../utils/task-format';
-import { MarkdownPostProcessorContext, TFile, setTooltip } from 'obsidian';
+import { escapeRegExp } from '../../utils/patterns';
+import {
+  MarkdownPostProcessorContext,
+  Notice,
+  TFile,
+  setIcon,
+  setTooltip,
+} from 'obsidian';
 import { StateMenuBuilder } from '../components/state-menu-builder';
-import { getStateTransitionManager } from '../../services/task-update-coordinator';
+import {
+  getStateTransitionManager,
+  type TaskUpdateOutcome,
+} from '../../services/task-update-coordinator';
 import { getTableCellIndex } from '../../utils/task-line-utils';
 import { markAgentDeckRecords } from '../../utils/agent-deck-records';
+import { resolveDependencyMarker } from '../components/dependency-marker';
+import { getIssueKindLabel } from '../components/task-issues';
+import { ReaderPriorityPills } from './reader-priority-pills';
+import { ReaderMetadataDisclosure } from './reader-metadata';
+import { ReaderTaskLocator } from './reader-task-locator';
 
-/**
- * Cached regex for priority tokens with global flag.
- * Created once at module load time to avoid repeated compilation.
- */
-const PRIORITY_TOKEN_REGEX_GLOBAL = new RegExp(
-  PRIORITY_TOKEN_REGEX.source,
-  'g',
-);
+type PropertyLineRole = 'start' | 'entry' | 'end';
+
+interface PendingPropertyDrawer {
+  id: string;
+  closed: boolean;
+  entryCount: number;
+  startBreak: HTMLBRElement | null;
+  bodyBreaks: HTMLBRElement[];
+}
 
 /**
  * Handles task keyword formatting in the reader view
@@ -32,6 +47,9 @@ const PRIORITY_TOKEN_REGEX_GLOBAL = new RegExp(
 export class ReaderViewFormatter {
   private settingsDetector: SettingsChangeDetector;
   private menuBuilder: StateMenuBuilder;
+  private priorityPills: ReaderPriorityPills;
+  private metadataDisclosure: ReaderMetadataDisclosure;
+  private taskLocator: ReaderTaskLocator;
 
   // Per-callback cache of source-file lines keyed by `context.sourcePath`.
   // Cleared at the top of every markdown post-processor invocation so that
@@ -54,6 +72,30 @@ export class ReaderViewFormatter {
 
     // Initialize menu builder for state selection dropdown
     this.menuBuilder = new StateMenuBuilder(this.plugin);
+
+    this.priorityPills = new ReaderPriorityPills({
+      getSettings: () => this.plugin.settings,
+      isInQuoteOrCalloutBlock: (element) =>
+        this.isInQuoteOrCalloutBlock(element),
+      getTaskParser: () => this.getTaskParser(),
+      getTextNodes: (element) => this.getTextNodes(element),
+    });
+
+    this.metadataDisclosure = new ReaderMetadataDisclosure();
+
+    this.taskLocator = new ReaderTaskLocator({
+      getTasks: () => this.plugin.taskStateManager.getTasks(),
+      getRevision: () =>
+        typeof this.plugin.taskStateManager.getRevision === 'function'
+          ? this.plugin.taskStateManager.getRevision()
+          : this.plugin.taskStateManager.getTasks().length,
+      containsTaskKeyword: (text) => this.containsTaskKeyword(text),
+      findFirstKeywordIndex: (text) => this.findFirstKeywordIndex(text),
+      findDateKeywordNode: (paragraph, keyword) =>
+        this.findDateKeywordNode(paragraph, keyword),
+      wrapDateKeyword: (node, index, keyword, type) =>
+        this.wrapDateKeyword(node, index, keyword, type),
+    });
   }
 
   /**
@@ -156,7 +198,9 @@ export class ReaderViewFormatter {
    */
   registerPostProcessor(): void {
     this.plugin.registerMarkdownPostProcessor(async (element, context) => {
-      if (!this.plugin.settings.formatTaskKeywords) {
+      const { formatTaskKeywords, hideTaskPropertiesInReadingView } =
+        this.plugin.settings;
+      if (!formatTaskKeywords && !hideTaskPropertiesInReadingView) {
         return;
       }
 
@@ -166,6 +210,15 @@ export class ReaderViewFormatter {
 
       // Check if we need to update the parser (e.g., if settings changed)
       this.ensureParserUpToDate();
+
+      if (!formatTaskKeywords) {
+        try {
+          await this.processPropertiesLines(element, context);
+        } catch (error) {
+          console.debug('[TODOseq] Property hide pass failed:', error);
+        }
+        return;
+      }
 
       // Process task keywords in the rendered content
       this.processTaskKeywords(element);
@@ -181,10 +234,16 @@ export class ReaderViewFormatter {
       // rendered DOM such that the heading task and the metadata paragraph
       // are in separate post-processor invocations (close+reopen path).
       try {
+        // Mark rendered tasks that are blocked in the current derived graph.
+        await this.processDependencyMarkers(element, context);
+
         await this.processDateLines(element, context);
 
         // Process DESCRIPTION lines. Same chunked-render caveat as above.
         await this.processDescriptionLines(element, context);
+
+        // Style task property drawers as quiet metadata.
+        await this.processPropertiesLines(element, context);
       } catch (error) {
         // Don't let a failed async source-file read tear down the rest of
         // the post-processor — checkbox / keyword handlers must still
@@ -204,6 +263,430 @@ export class ReaderViewFormatter {
   }
 
   /**
+   * Draw one dependency marker per rendered task row: the lock for ordinary
+   * blocked state, or the warning triangle for a source diagnostic, which
+   * outranks the blocked state it causes. Uses the post-processor's cached
+   * source lines only as a fallback when Obsidian did not stamp `data-line` on
+   * the list item.
+   */
+  private async processDependencyMarkers(
+    element: HTMLElement,
+    context: MarkdownPostProcessorContext,
+  ): Promise<void> {
+    const taskItems = element.querySelectorAll(
+      '.task-list-item, p, li, h1, h2, h3, h4, h5, h6, td',
+    );
+    if (taskItems.length === 0) return;
+
+    const manager = this.plugin.taskDependencyManager;
+    const parser = this.getTaskParser();
+    let sourceLines: string[] | null = null;
+    const seen = new Set<number>();
+
+    const issuesByLine = new Map<number, DependencyIssue[]>();
+    const prefix = `${context.sourcePath}:`;
+    if (manager) {
+      for (const issue of manager.getIssues()) {
+        if (
+          issue.code === 'pending-validation' ||
+          !issue.sourceKey?.startsWith(prefix)
+        ) {
+          continue;
+        }
+        const linePart = issue.sourceKey.slice(prefix.length);
+        // Table tasks append `:cellIndex`; they still belong to the source line.
+        const lineMatch = /^(\d+)(?::\d+)?$/.exec(linePart);
+        if (!lineMatch) continue;
+        const line = Number(lineMatch[1]);
+        const list = issuesByLine.get(line) ?? [];
+        list.push(issue);
+        issuesByLine.set(line, list);
+      }
+    }
+
+    for (const item of taskItems) {
+      if (!(item instanceof HTMLElement)) continue;
+      // A task-list item contains its paragraph; processing both removes the
+      // badge the first pass just added. Keep the list item as the owner.
+      if (item.closest('.task-list-item') && !item.matches('.task-list-item')) {
+        continue;
+      }
+      if (item.closest('.todoseq-embedded-task-list-container')) continue;
+
+      // Re-rendering must converge on one badge per row, and a row that is no
+      // longer blocked must lose the old one.
+      item
+        .querySelectorAll(
+          '.todoseq-reader-blocked-badge, .todoseq-reader-issue-badge',
+        )
+        .forEach((badge) => badge.remove());
+
+      if (!manager) continue;
+
+      // Reading mode's data-line is chunk-relative, not a source line, so the
+      // parsed snapshot is the authoritative match. Rendered link text also
+      // differs from [[file#^anchor]] source, hence matching task text.
+      let line = this.findTaskLineForElement(item, context.sourcePath, context);
+      if (line < 0) {
+        const lineAttr = item.getAttribute('data-line');
+        line = lineAttr !== null ? parseInt(lineAttr, 10) : NaN;
+      }
+      if (!Number.isFinite(line) || line < 0) {
+        if (!sourceLines) {
+          sourceLines = await this.getSourceLinesCached(context);
+        }
+        line = sourceLines
+          ? this.findSourceLineForTaskElement(item, sourceLines, parser)
+          : -1;
+      }
+      if (line < 0 || seen.has(line)) continue;
+      seen.add(line);
+
+      const key = `${context.sourcePath}:${line}`;
+      const container =
+        item.querySelector<HTMLElement>('.todoseq-task') ?? item;
+      const keyedIssues = manager
+        .getIssuesForTask(key)
+        .filter((issue) => issue.code !== 'pending-validation');
+      const issues =
+        keyedIssues.length > 0 ? keyedIssues : issuesByLine.get(line);
+
+      // The marker belongs beside the keyword, not at the end of the list
+      // item: appending would put it after a property drawer's `:END:`.
+      const insertMarker = (marker: HTMLElement): void => {
+        const keyword = container.querySelector('.todoseq-keyword-formatted');
+        if (keyword) {
+          container.insertBefore(marker, keyword);
+          return;
+        }
+        const checkbox = container.querySelector('input[type="checkbox"]');
+        if (checkbox) {
+          checkbox.after(marker);
+          return;
+        }
+        container.prepend(marker);
+      };
+
+      if (issues?.length) {
+        const first = issues[0].message;
+        const detail =
+          issues.length > 1 ? `${first} (+${issues.length - 1} more)` : first;
+        const warning = createSpan({
+          cls: 'todoseq-dependency-issue-icon todoseq-reader-issue-badge',
+          attr: {
+            'data-task-key': key,
+            'aria-label': `${getIssueKindLabel(issues[0] ?? {})}: ${detail}`,
+            role: 'img',
+          },
+        });
+        setIcon(warning, 'alert-triangle');
+        setTooltip(warning, detail);
+        insertMarker(warning);
+        continue;
+      }
+
+      const marker = resolveDependencyMarker(manager, key);
+      if (!marker || marker.kind !== 'blocked') continue;
+
+      const reasons = manager.getBlockingReasons(key);
+      const details = reasons.map((reason) => reason.message).join(' ');
+      const label = details || 'Blocked by an incomplete dependency';
+
+      const badge = createSpan({
+        cls: 'todoseq-task-blocked-icon todoseq-reader-blocked-badge',
+        attr: {
+          'data-task-key': key,
+          'aria-label': label,
+          role: 'button',
+          tabindex: '0',
+        },
+      });
+      setIcon(badge, 'lock');
+      setTooltip(badge, label);
+      const showDetails = (event: Event): void => {
+        event.preventDefault();
+        event.stopPropagation();
+        new Notice(label, 8000);
+      };
+      badge.addEventListener('click', showDetails);
+      badge.addEventListener('keydown', (event: KeyboardEvent) => {
+        if (event.key === 'Enter' || event.key === ' ') showDetails(event);
+      });
+      insertMarker(badge);
+    }
+  }
+
+  /** Match a rendered row to the parsed task snapshot, longest text first. */
+  private findTaskLineForElement(
+    ...args: Parameters<ReaderTaskLocator['findTaskLineForElement']>
+  ): ReturnType<ReaderTaskLocator['findTaskLineForElement']> {
+    return this.taskLocator.findTaskLineForElement(...args);
+  }
+
+  /** Match a rendered task row to its source line when `data-line` is absent. */
+  private findSourceLineForTaskElement(
+    ...args: Parameters<ReaderTaskLocator['findSourceLineForTaskElement']>
+  ): ReturnType<ReaderTaskLocator['findSourceLineForTaskElement']> {
+    return this.taskLocator.findSourceLineForTaskElement(...args);
+  }
+
+  /**
+   * Style bounded task property drawers as quiet metadata.
+   *
+   * Reader mode can place several source lines in one paragraph separated by
+   * `<br>`, so a block's flat text never equals a drawer line. The drawer is
+   * split back into rendered lines instead. Only lines inside a complete
+   * `:PROPERTIES:` … `:END:` pair owned by a task are styled; a naked `:KEY:`
+   * line stays prose, matching the parser.
+   */
+  private async processPropertiesLines(
+    element: HTMLElement,
+    context?: MarkdownPostProcessorContext,
+  ): Promise<void> {
+    const parser = this.getTaskParser();
+    if (!parser || !element.textContent?.includes(':PROPERTIES:')) return;
+
+    const shouldFormat = this.plugin.settings.formatTaskKeywords;
+    const shouldHide = this.plugin.settings.hideTaskPropertiesInReadingView;
+    if (!shouldFormat && !shouldHide) return;
+
+    const blocks = Array.from(
+      element.querySelectorAll<HTMLElement>('p, li, td'),
+    );
+    let inDrawer = false;
+    let sawTaskLine = false;
+    let nextDrawerId = 0;
+    const drawers: PendingPropertyDrawer[] = [];
+    let activeDrawer: PendingPropertyDrawer | null = null;
+    const segments: Array<{
+      node: Text;
+      from: number;
+      to: number;
+      cls: string;
+      entry: boolean;
+      role: PropertyLineRole;
+      drawerId: string | null;
+    }> = [];
+
+    for (const block of blocks) {
+      // Outer containers are covered when their nested block is processed.
+      const hasNestedDrawer = Array.from(
+        block.querySelectorAll<HTMLElement>('p, li, td'),
+      ).some((nested) => nested.textContent?.includes(':PROPERTIES:'));
+      if (hasNestedDrawer) continue;
+      if (block.querySelector('.todoseq-properties-line')) continue;
+
+      for (const line of this.collectRenderedLines(block)) {
+        const text = line.text.trim();
+        const addRange = (
+          start: number,
+          end: number,
+          cls: string,
+          entry: boolean,
+          role: PropertyLineRole,
+          drawerId: string | null,
+        ): void => {
+          for (const part of line.parts) {
+            const from = Math.max(start, part.offset);
+            const to = Math.min(end, part.offset + part.text.length);
+            if (from >= to) continue;
+            segments.push({
+              node: part.node,
+              from: part.nodeStart + from - part.offset,
+              to: part.nodeStart + to - part.offset,
+              cls,
+              entry,
+              role,
+              drawerId,
+            });
+          }
+        };
+
+        if (!inDrawer) {
+          if (parser.testRegex.test(text)) {
+            sawTaskLine = true;
+            continue;
+          }
+          if (text !== ':PROPERTIES:') continue;
+
+          const ownedByTask =
+            sawTaskLine ||
+            (await this.hasPrecedingTaskAsync(
+              block as HTMLParagraphElement,
+              context,
+            ));
+          if (!ownedByTask) continue;
+          inDrawer = true;
+          const drawer: PendingPropertyDrawer = {
+            id: String(nextDrawerId++),
+            closed: false,
+            entryCount: 0,
+            startBreak: line.breakBefore,
+            bodyBreaks: [],
+          };
+          drawers.push(drawer);
+          activeDrawer = drawer;
+          addRange(
+            0,
+            line.text.length,
+            'todoseq-properties-line',
+            false,
+            'start',
+            drawer.id,
+          );
+          continue;
+        }
+
+        if (!text) {
+          if (activeDrawer && line.breakBefore) {
+            activeDrawer.bodyBreaks.push(line.breakBefore);
+          }
+          continue;
+        }
+        if (text === ':END:') {
+          const drawer = activeDrawer;
+          if (drawer) {
+            drawer.closed = true;
+            if (line.breakBefore) drawer.bodyBreaks.push(line.breakBefore);
+          }
+          inDrawer = false;
+          activeDrawer = null;
+          addRange(
+            0,
+            line.text.length,
+            'todoseq-properties-line',
+            false,
+            'end',
+            drawer?.id ?? null,
+          );
+          continue;
+        }
+
+        const quote = /^(?:>\s*)+/.exec(text);
+        const stripped = quote ? text.slice(quote[0].length) : text;
+        const keyEnd = stripped.indexOf(':', 1);
+        if (keyEnd < 0 || !stripped.startsWith(':')) {
+          inDrawer = false;
+          activeDrawer = null;
+          continue;
+        }
+        const drawerId = activeDrawer?.id ?? null;
+        if (activeDrawer) {
+          activeDrawer.entryCount++;
+          if (line.breakBefore) activeDrawer.bodyBreaks.push(line.breakBefore);
+        }
+        const keyStart =
+          line.text.length -
+          line.text.trimStart().length +
+          (quote ? quote[0].length : 0);
+        addRange(
+          keyStart,
+          keyStart + keyEnd + 1,
+          'todoseq-properties-line todoseq-properties-key',
+          true,
+          'entry',
+          drawerId,
+        );
+        addRange(
+          keyStart + keyEnd + 1,
+          line.text.length,
+          'todoseq-properties-line',
+          true,
+          'entry',
+          drawerId,
+        );
+      }
+    }
+
+    const collapsibleDrawers = drawers.filter(
+      (drawer) => drawer.closed && drawer.entryCount > 0,
+    );
+    const collapsibleIds = new Set(
+      collapsibleDrawers.map((drawer) => drawer.id),
+    );
+    const hiddenDrawers = shouldHide ? drawers : [];
+    const hiddenIds = new Set(hiddenDrawers.map((drawer) => drawer.id));
+    const disclosureDrawers = shouldHide ? [] : collapsibleDrawers;
+
+    for (const drawer of drawers) {
+      const isHidden = hiddenIds.has(drawer.id);
+      const isCollapsible = collapsibleIds.has(drawer.id);
+      if (!isHidden && !isCollapsible) continue;
+
+      for (const br of drawer.bodyBreaks) {
+        if (isHidden) {
+          br.dataset.propertiesHidden = drawer.id;
+        } else {
+          br.dataset.propertiesBody = drawer.id;
+        }
+      }
+      if (isHidden && drawer.startBreak) {
+        drawer.startBreak.dataset.propertiesHidden = drawer.id;
+      }
+    }
+
+    // Apply right-to-left so earlier offsets in a shared text node stay valid.
+    segments
+      .sort((a, b) => b.from - a.from)
+      .forEach((segment) => {
+        const isHidden =
+          segment.drawerId !== null && hiddenIds.has(segment.drawerId);
+        const isCollapsible =
+          segment.drawerId !== null && collapsibleIds.has(segment.drawerId);
+        if (!shouldFormat && !isHidden) return;
+
+        const attrs: Record<string, string> = {
+          'data-properties-line': segment.entry ? 'entry' : 'boundary',
+          'aria-label': 'task properties',
+          role: 'note',
+        };
+        let cls = segment.cls;
+        if (isHidden && segment.drawerId) {
+          attrs['data-properties-hidden'] = segment.drawerId;
+        } else if (isCollapsible && segment.drawerId) {
+          attrs['data-properties-role'] = segment.role;
+          if (segment.role === 'start') {
+            attrs['data-properties-drawer'] = segment.drawerId;
+          }
+          if (segment.entry || segment.role === 'end') {
+            attrs['data-properties-body'] = segment.drawerId;
+            cls = `${cls} todoseq-properties-body`;
+          }
+        }
+
+        this.wrapTextRange(segment.node, segment.from, segment.to, cls, attrs);
+      });
+
+    for (const drawer of disclosureDrawers) {
+      this.addPropertiesDisclosure(element, drawer.id);
+    }
+  }
+
+  /** Add an accessible, native-style disclosure control before the drawer header. */
+  private addPropertiesDisclosure(
+    ...args: Parameters<ReaderMetadataDisclosure['addPropertiesDisclosure']>
+  ): ReturnType<ReaderMetadataDisclosure['addPropertiesDisclosure']> {
+    return this.metadataDisclosure.addPropertiesDisclosure(...args);
+  }
+
+  /**
+   * Split a block into rendered lines, treating `<br>` and newlines as line
+   * breaks, and keep each line's text-node spans so it can be styled.
+   */
+  private collectRenderedLines(
+    ...args: Parameters<ReaderMetadataDisclosure['collectRenderedLines']>
+  ): ReturnType<ReaderMetadataDisclosure['collectRenderedLines']> {
+    return this.metadataDisclosure.collectRenderedLines(...args);
+  }
+
+  /** Wrap a character range of one text node in a classed span. */
+  private wrapTextRange(
+    ...args: Parameters<ReaderMetadataDisclosure['wrapTextRange']>
+  ): ReturnType<ReaderMetadataDisclosure['wrapTextRange']> {
+    return this.metadataDisclosure.wrapTextRange(...args);
+  }
+
+  /**
    * Attach click event handlers to checkboxes for task state toggling
    */
   private attachCheckboxClickHandlers(
@@ -213,7 +696,7 @@ export class ReaderViewFormatter {
     const checkboxes = element.querySelectorAll('.task-list-item-checkbox');
 
     checkboxes.forEach((checkbox) => {
-      if (!checkbox.instanceOf(HTMLElement)) {
+      if (!(checkbox instanceof HTMLElement)) {
         return;
       }
       // Check if this checkbox is inside an embedded transclusion
@@ -249,6 +732,7 @@ export class ReaderViewFormatter {
   ): Promise<void> {
     const checkbox = event.target as HTMLInputElement;
     const isChecked = checkbox.checked;
+    const priorDataTask = checkbox.getAttribute('data-task');
     // Find the task list item containing this checkbox
     const taskListItem = checkbox.closest('.task-list-item');
     if (!taskListItem) {
@@ -347,8 +831,9 @@ export class ReaderViewFormatter {
 
     // Use unified updateTaskByPath method - handles fresh lookup, optimistic update,
     // file write, recurrence, line adjustment, and UI refresh
+    let outcome: TaskUpdateOutcome | null = null;
     if (this.plugin.taskUpdateCoordinator) {
-      await this.plugin.taskUpdateCoordinator.updateTaskByPath(
+      outcome = await this.plugin.taskUpdateCoordinator.updateTaskByPath(
         taskToUpdate.path,
         taskToUpdate.line,
         newState,
@@ -362,6 +847,18 @@ export class ReaderViewFormatter {
         newState,
         true,
       );
+      outcome = { status: 'applied' };
+    }
+
+    // A refusal writes nothing, so the rendered control must spring back.
+    if (outcome && outcome.status !== 'applied') {
+      checkbox.checked = !isChecked;
+      if (priorDataTask !== null) {
+        checkbox.setAttribute('data-task', priorDataTask);
+      } else {
+        checkbox.removeAttribute('data-task');
+      }
+      return;
     }
 
     // Refresh the reader view to show changes (like CLOSED date line added/removed)
@@ -514,7 +1011,7 @@ export class ReaderViewFormatter {
       // Skip if quote/callout blocks are disabled and this element is inside one
       if (
         !includeCalloutBlocks &&
-        taskElement.instanceOf(HTMLElement) &&
+        taskElement instanceof HTMLElement &&
         this.isInQuoteOrCalloutBlock(taskElement)
       ) {
         return;
@@ -524,7 +1021,7 @@ export class ReaderViewFormatter {
 
       // Get keyword from the formatted keyword element (needed for checkbox styling)
       let keyword: string | null = null;
-      if (taskElement.instanceOf(HTMLElement)) {
+      if (taskElement instanceof HTMLElement) {
         const keywordSpan = taskElement.querySelector(
           '.todoseq-keyword-formatted',
         );
@@ -534,14 +1031,14 @@ export class ReaderViewFormatter {
       if (taskParagraph) {
         // Process tasks with paragraph elements (standard case)
         this.processParagraphForTasks(taskParagraph);
-      } else if (taskElement.instanceOf(HTMLElement)) {
+      } else if (taskElement instanceof HTMLElement) {
         // Process tasks without paragraph elements (direct text in li)
         this.processTaskListItemDirectly(taskElement);
       }
 
       // Add data-task attribute and checked state for checkbox styling
       // This allows CSS to apply the TODOseq active task style or theme styles
-      if (taskElement.instanceOf(HTMLElement)) {
+      if (taskElement instanceof HTMLElement) {
         const checkbox: HTMLInputElement | null = taskElement.querySelector(
           '.task-list-item-checkbox',
         );
@@ -594,7 +1091,7 @@ export class ReaderViewFormatter {
         return;
       }
 
-      if (paragraph.instanceOf(HTMLElement)) {
+      if (paragraph instanceof HTMLElement) {
         // Skip if quote/callout blocks are disabled and this paragraph is inside one
         if (!includeCalloutBlocks && this.isInQuoteOrCalloutBlock(paragraph)) {
           return;
@@ -620,7 +1117,7 @@ export class ReaderViewFormatter {
         return;
       }
 
-      if (heading.instanceOf(HTMLElement)) {
+      if (heading instanceof HTMLElement) {
         // Skip if quote/callout blocks are disabled and this heading is inside one
         if (!includeCalloutBlocks && this.isInQuoteOrCalloutBlock(heading)) {
           return;
@@ -653,13 +1150,13 @@ export class ReaderViewFormatter {
       // Skip if quote/callout blocks are disabled and this list item is inside one
       if (
         !includeCalloutBlocks &&
-        listItem.instanceOf(HTMLElement) &&
+        listItem instanceof HTMLElement &&
         this.isInQuoteOrCalloutBlock(listItem)
       ) {
         return;
       }
 
-      if (!listItem.instanceOf(HTMLElement)) {
+      if (!(listItem instanceof HTMLElement)) {
         return;
       }
 
@@ -691,7 +1188,7 @@ export class ReaderViewFormatter {
     if (cells.length === 0) return;
 
     cells.forEach((cell) => {
-      if (!cell.instanceOf(HTMLElement)) return;
+      if (!(cell instanceof HTMLElement)) return;
 
       const text = cell.textContent || '';
       if (!text.trim()) return;
@@ -763,350 +1260,38 @@ export class ReaderViewFormatter {
    * Process priority tokens [#A], [#B], [#C] in task lines and replace with styled pills
    * Called after task keyword processing to avoid interference
    */
-  private processPriorityPills(element: HTMLElement): void {
-    // Skip if formatting is disabled
-    if (!this.plugin.settings.formatTaskKeywords) {
-      return;
-    }
-
-    // Check if we should skip quote/callout blocks
-    const includeCalloutBlocks =
-      this.plugin.settings?.includeCalloutBlocks ?? true;
-
-    // Find all task list items
-    const taskItems = element.querySelectorAll('.task-list-item');
-
-    taskItems.forEach((taskItem) => {
-      // Skip if element is inside an embedded task list container
-      if (taskItem.closest('.todoseq-embedded-task-list-container')) {
-        return;
-      }
-
-      // Skip if quote/callout blocks are disabled and this element is inside one
-      if (
-        !includeCalloutBlocks &&
-        taskItem.instanceOf(HTMLElement) &&
-        this.isInQuoteOrCalloutBlock(taskItem)
-      ) {
-        return;
-      }
-
-      if (!taskItem.instanceOf(HTMLElement)) {
-        return;
-      }
-
-      // Process priority tokens in this task item
-      this.processPriorityPillsInElement(taskItem);
-    });
-
-    // Also process regular list items that might have tasks
-    const listItems = element.querySelectorAll('li:not(.task-list-item)');
-
-    listItems.forEach((listItem) => {
-      // Skip if element is inside an embedded task list container
-      if (listItem.closest('.todoseq-embedded-task-list-container')) {
-        return;
-      }
-
-      // Skip if quote/callout blocks are disabled and this element is inside one
-      if (
-        !includeCalloutBlocks &&
-        listItem.instanceOf(HTMLElement) &&
-        this.isInQuoteOrCalloutBlock(listItem)
-      ) {
-        return;
-      }
-
-      if (!listItem.instanceOf(HTMLElement)) {
-        return;
-      }
-
-      // Process priority tokens in this list item
-      this.processPriorityPillsInElement(listItem);
-    });
-
-    // Process paragraphs that might contain tasks
-    const paragraphs = element.querySelectorAll('p');
-
-    paragraphs.forEach((paragraph) => {
-      // Skip if element is inside an embedded task list container
-      if (paragraph.closest('.todoseq-embedded-task-list-container')) {
-        return;
-      }
-
-      // Skip if quote/callout blocks are disabled and this paragraph is inside one
-      if (
-        !includeCalloutBlocks &&
-        paragraph.instanceOf(HTMLElement) &&
-        this.isInQuoteOrCalloutBlock(paragraph)
-      ) {
-        return;
-      }
-
-      if (!paragraph.instanceOf(HTMLElement)) {
-        return;
-      }
-
-      // Only process priority pills in lines that contain task keywords
-      // This matches the editor behavior which checks isTaskLine() before processing
-      const taskParser = this.getTaskParser();
-      if (
-        taskParser &&
-        !taskParser.testRegex.test(paragraph.textContent || '') &&
-        !(
-          taskParser.isHeadingTaskLine &&
-          taskParser.isHeadingTaskLine(paragraph.textContent || '')
-        )
-      ) {
-        return;
-      }
-
-      // Process priority tokens in this paragraph
-      this.processPriorityPillsInElement(paragraph);
-    });
-
-    // Process heading elements that might contain tasks
-    const headings = element.querySelectorAll('h1, h2, h3, h4, h5, h6');
-
-    headings.forEach((heading) => {
-      // Skip if element is inside an embedded task list container
-      if (heading.closest('.todoseq-embedded-task-list-container')) {
-        return;
-      }
-
-      // Skip if quote/callout blocks are disabled and this heading is inside one
-      if (
-        !includeCalloutBlocks &&
-        heading.instanceOf(HTMLElement) &&
-        this.isInQuoteOrCalloutBlock(heading)
-      ) {
-        return;
-      }
-
-      if (!heading.instanceOf(HTMLElement)) {
-        return;
-      }
-
-      // Only process priority pills in lines that contain task keywords
-      const taskParser = this.getTaskParser();
-      if (
-        taskParser &&
-        !taskParser.testRegex.test(heading.textContent || '') &&
-        !(
-          taskParser.isHeadingTaskLine &&
-          taskParser.isHeadingTaskLine(heading.textContent || '')
-        )
-      ) {
-        return;
-      }
-
-      // Process priority tokens in this heading
-      this.processPriorityPillsInElement(heading);
-    });
-
-    // Process table cells with task keywords
-    const tableCells = element.querySelectorAll('td');
-    tableCells.forEach((cell) => {
-      if (!cell.instanceOf(HTMLElement)) return;
-      this.processPriorityPillsInElement(cell);
-    });
+  private processPriorityPills(
+    ...args: Parameters<ReaderPriorityPills['processPriorityPills']>
+  ): ReturnType<ReaderPriorityPills['processPriorityPills']> {
+    return this.priorityPills.processPriorityPills(...args);
   }
 
   /**
    * Process priority tokens in a single element
    */
-  private processPriorityPillsInElement(element: HTMLElement): void {
-    // First, handle tag links that Obsidian has already rendered (e.g., [<a class="tag">#A</a>])
-    this.processPriorityTagLinks(element);
-
-    // Get all text nodes in the element
-    const textNodes = this.getTextNodes(element);
-
-    // Process each text node for priority tokens
-    // We need to process in reverse order to avoid offset issues when replacing
-    for (let i = textNodes.length - 1; i >= 0; i--) {
-      const textNode = textNodes[i];
-      if (!textNode || textNode.nodeType !== Node.TEXT_NODE) {
-        continue;
-      }
-
-      this.processPriorityPillsInTextNode(textNode);
-    }
+  private processPriorityPillsInElement(
+    ...args: Parameters<ReaderPriorityPills['processPriorityPillsInElement']>
+  ): ReturnType<ReaderPriorityPills['processPriorityPillsInElement']> {
+    return this.priorityPills.processPriorityPillsInElement(...args);
   }
 
   /**
    * Process priority tokens that Obsidian has rendered as tag links
    * Handles the case where [#A] becomes [<a href="#A" class="tag">#A</a>]
    */
-  private processPriorityTagLinks(element: HTMLElement): void {
-    // Find all anchor tags with class "tag" that might be priority tokens
-    const tagLinks = element.querySelectorAll('a.tag');
-
-    tagLinks.forEach((tagLink) => {
-      if (!tagLink.instanceOf(HTMLElement)) {
-        return;
-      }
-
-      // Get the href and text content
-      const href = tagLink.getAttribute('href') || '';
-      const text = tagLink.textContent || '';
-
-      // Check if this is a priority tag (#A, #B, or #C)
-      const priorityMatch = href.match(/^#([ABC])$/);
-      if (!priorityMatch) {
-        return;
-      }
-
-      const letter = priorityMatch[1];
-
-      // Verify the text content matches
-      if (text !== `#${letter}`) {
-        return;
-      }
-
-      // Check if this tag link is wrapped in brackets [ ]
-      const parentNode = tagLink.parentNode;
-      if (!parentNode) {
-        return;
-      }
-
-      // Get the previous and next siblings
-      const prevSibling = tagLink.previousSibling;
-      const nextSibling = tagLink.nextSibling;
-
-      // Check if previous sibling is a text node ending with '['
-      let hasOpeningBracket = false;
-      let bracketTextNode: Text | null = null;
-
-      if (prevSibling && prevSibling.nodeType === Node.TEXT_NODE) {
-        const prevText = prevSibling.textContent || '';
-        if (prevText.endsWith('[')) {
-          hasOpeningBracket = true;
-          bracketTextNode = prevSibling as Text;
-        }
-      }
-
-      // Check if next sibling is a text node starting with ']'
-      let hasClosingBracket = false;
-      let closingBracketTextNode: Text | null = null;
-
-      if (nextSibling && nextSibling.nodeType === Node.TEXT_NODE) {
-        const nextText = nextSibling.textContent || '';
-        if (nextText.startsWith(']')) {
-          hasClosingBracket = true;
-          closingBracketTextNode = nextSibling as Text;
-        }
-      }
-
-      // Only process if both brackets are present
-      if (!hasOpeningBracket || !hasClosingBracket) {
-        return;
-      }
-
-      // Create the priority pill
-      const pill = this.createPriorityPill(letter);
-
-      // Handle the opening bracket text node - remove the '['
-      if (bracketTextNode) {
-        const prevText = bracketTextNode.textContent || '';
-        const newText = prevText.slice(0, -1);
-        if (newText.length === 0) {
-          // Remove the entire text node if it only contained '['
-          parentNode.removeChild(bracketTextNode);
-        } else {
-          bracketTextNode.textContent = newText;
-        }
-      }
-
-      // Handle the closing bracket text node - remove the ']'
-      if (closingBracketTextNode) {
-        const nextText = closingBracketTextNode.textContent || '';
-        const newText = nextText.slice(1);
-        if (newText.length === 0) {
-          // Remove the entire text node if it only contained ']'
-          parentNode.removeChild(closingBracketTextNode);
-        } else {
-          closingBracketTextNode.textContent = newText;
-        }
-      }
-
-      // Replace the tag link with the priority pill
-      parentNode.replaceChild(pill, tagLink);
-    });
+  private processPriorityTagLinks(
+    ...args: Parameters<ReaderPriorityPills['processPriorityTagLinks']>
+  ): ReturnType<ReaderPriorityPills['processPriorityTagLinks']> {
+    return this.priorityPills.processPriorityTagLinks(...args);
   }
 
   /**
    * Process priority tokens in a single text node
    */
-  private processPriorityPillsInTextNode(textNode: Node): void {
-    const text = textNode.textContent || '';
-
-    // Use cached regex with global flag to find all matches
-    const regex = PRIORITY_TOKEN_REGEX_GLOBAL;
-    let match: RegExpExecArray | null;
-
-    // Collect all matches first (since we'll be modifying the DOM)
-    const matches: Array<{
-      index: number;
-      leadingSpace: string;
-      letter: string;
-      trailingSpace: string;
-      fullMatch: string;
-    }> = [];
-
-    while ((match = regex.exec(text)) !== null) {
-      matches.push({
-        index: match.index,
-        leadingSpace: match[1] || '',
-        letter: match[2],
-        trailingSpace: match[3] || '',
-        fullMatch: match[0],
-      });
-    }
-
-    // If no matches, nothing to do
-    if (matches.length === 0) {
-      return;
-    }
-
-    // Process matches in reverse order to maintain correct offsets
-    let currentNode = textNode;
-
-    for (let i = matches.length - 1; i >= 0; i--) {
-      const m = matches[i];
-      const tokenStart = m.index;
-      const tokenEnd = tokenStart + m.fullMatch.length;
-
-      // The actual [#A] part (without surrounding whitespace)
-      const pillStart = tokenStart + m.leadingSpace.length;
-      const pillEnd = tokenEnd - m.trailingSpace.length;
-
-      // Create the priority pill
-      const pill = this.createPriorityPill(m.letter);
-
-      // Get the current text content
-      const currentText = currentNode.textContent || '';
-
-      // Split the text node
-      const beforeText = currentText.substring(0, pillStart);
-      const afterText = currentText.substring(pillEnd);
-
-      // Create new text nodes
-      const beforeNode = window.activeDocument.createTextNode(beforeText);
-      const afterNode = window.activeDocument.createTextNode(afterText);
-
-      // Replace the current node with before + pill + after
-      const parentNode = currentNode.parentNode;
-      if (parentNode) {
-        parentNode.insertBefore(afterNode, currentNode);
-        parentNode.insertBefore(pill, afterNode);
-        parentNode.insertBefore(beforeNode, pill);
-        parentNode.removeChild(currentNode);
-
-        // Update current node reference for next iteration
-        currentNode = afterNode;
-      }
-    }
+  private processPriorityPillsInTextNode(
+    ...args: Parameters<ReaderPriorityPills['processPriorityPillsInTextNode']>
+  ): ReturnType<ReaderPriorityPills['processPriorityPillsInTextNode']> {
+    return this.priorityPills.processPriorityPillsInTextNode(...args);
   }
 
   /**
@@ -1114,29 +1299,10 @@ export class ReaderViewFormatter {
    * @param letter - The priority letter: A, B, or C
    * @returns HTMLSpanElement with appropriate classes
    */
-  private createPriorityPill(letter: string): HTMLSpanElement {
-    // Map priority letter to CSS class
-    const priorityClass =
-      letter === 'A'
-        ? 'priority-high'
-        : letter === 'B'
-          ? 'priority-med'
-          : 'priority-low';
-    const priorityName = getPriorityLevelName(letter);
-
-    const span = createSpan({
-      cls: `todoseq-priority-badge ${priorityClass}`,
-      attr: {
-        'data-priority': letter,
-        'aria-label': `Priority ${letter}`,
-        role: 'badge',
-      },
-    });
-    setTooltip(span, `Priority ${priorityName}`);
-
-    span.textContent = letter;
-
-    return span;
+  private createPriorityPill(
+    ...args: Parameters<ReaderPriorityPills['createPriorityPill']>
+  ): ReturnType<ReaderPriorityPills['createPriorityPill']> {
+    return this.priorityPills.createPriorityPill(...args);
   }
 
   /**
@@ -1243,6 +1409,11 @@ export class ReaderViewFormatter {
         // Apply completed task text styling if needed
         if (isCompleted) {
           this.applyCompletedTaskStylingToTaskContainer(taskContainer, keyword);
+        }
+
+        // Apply archived task text styling if needed
+        if (isArchived) {
+          this.applyArchivedTaskStylingToTaskContainer(taskContainer);
         }
       }
     }
@@ -1511,6 +1682,11 @@ export class ReaderViewFormatter {
     // Apply completed task text styling if needed
     if (isCompleted) {
       this.applyCompletedTaskStylingToTaskContainer(taskContainer, keyword);
+    }
+
+    // Apply archived task text styling if needed
+    if (isArchived) {
+      this.applyArchivedTaskStylingToTaskContainer(taskContainer);
     }
   }
 
@@ -2019,7 +2195,7 @@ export class ReaderViewFormatter {
     const taskContainers = element.querySelectorAll('.todoseq-task');
 
     taskContainers.forEach((taskContainer) => {
-      if (!taskContainer.instanceOf(HTMLElement)) {
+      if (!(taskContainer instanceof HTMLElement)) {
         return;
       }
 
@@ -2042,7 +2218,7 @@ export class ReaderViewFormatter {
     // Process date keywords inside table cells
     const tableCells = element.querySelectorAll('.table-cell-wrapper, td');
     tableCells.forEach((cell) => {
-      if (!cell.instanceOf(HTMLElement)) return;
+      if (!(cell instanceof HTMLElement)) return;
       const text = cell.textContent || '';
       if (
         !text.includes('SCHEDULED:') &&
@@ -2111,7 +2287,7 @@ export class ReaderViewFormatter {
     // Process DESCRIPTION: inside table cells
     const tableCells = element.querySelectorAll('td');
     tableCells.forEach((cell) => {
-      if (!cell.instanceOf(HTMLElement)) return;
+      if (!(cell instanceof HTMLElement)) return;
       const text = cell.textContent || '';
       if (!text.includes('DESCRIPTION:')) return;
 
@@ -2128,55 +2304,9 @@ export class ReaderViewFormatter {
    * This handles markdown formatting (bold, italic, etc.) that may be in separate DOM nodes.
    */
   private wrapDescriptionLine(
-    paragraph: HTMLParagraphElement,
-    keywordNode: Text,
-    keywordIndex: number,
-  ): void {
-    const nodeText = keywordNode.textContent || '';
-    const beforeText = nodeText.substring(0, keywordIndex);
-
-    const descContainer = createSpan({
-      cls: 'todoseq-task-description',
-      attr: {
-        'data-description-line': 'true',
-        role: 'note',
-      },
-    });
-
-    // Add text before DESCRIPTION:
-    if (beforeText) {
-      keywordNode.parentNode?.insertBefore(
-        window.activeDocument.createTextNode(beforeText),
-        keywordNode,
-      );
-    }
-
-    // Add the keyword
-    descContainer.createSpan({
-      cls: 'todoseq-description-keyword',
-      text: 'DESCRIPTION:',
-    });
-
-    // Add text after DESCRIPTION: on the same node
-    const afterKeywordText = nodeText.substring(
-      keywordIndex + 'DESCRIPTION:'.length,
-    );
-    if (afterKeywordText) {
-      descContainer.appendChild(
-        window.activeDocument.createTextNode(afterKeywordText),
-      );
-    }
-
-    // Collect and move all subsequent sibling nodes into the container
-    let nextSibling = keywordNode.nextSibling;
-    while (nextSibling) {
-      const sibling = nextSibling;
-      nextSibling = sibling.nextSibling;
-      descContainer.appendChild(sibling);
-    }
-
-    // Replace the original keyword node with our container
-    keywordNode.parentNode?.replaceChild(descContainer, keywordNode);
+    ...args: Parameters<ReaderMetadataDisclosure['wrapDescriptionLine']>
+  ): ReturnType<ReaderMetadataDisclosure['wrapDescriptionLine']> {
+    return this.metadataDisclosure.wrapDescriptionLine(...args);
   }
 
   /**
@@ -2304,63 +2434,9 @@ export class ReaderViewFormatter {
    * or appears multiple times in identical form).
    */
   private computeMetadataLineScope(
-    paragraph: HTMLElement,
-    lines: string[],
-    context: MarkdownPostProcessorContext,
-  ): { metadataLineIdx: number; scopeStart: number } | null {
-    let scopeStart = 0;
-    let sectionLocalText: string | null = null;
-
-    if (typeof context.getSectionInfo === 'function') {
-      try {
-        const section = context.getSectionInfo(paragraph);
-        if (
-          section &&
-          typeof section.lineStart === 'number' &&
-          typeof section.lineEnd === 'number'
-        ) {
-          scopeStart = Math.max(0, section.lineStart);
-          sectionLocalText = lines
-            .slice(scopeStart, section.lineEnd + 1)
-            .join('\n');
-        }
-      } catch {
-        // Drop through to a full-file search below.
-        sectionLocalText = null;
-      }
-    }
-
-    const firstLine = (paragraph.textContent || '')
-      .trim()
-      .split('\n')[0]
-      ?.trim();
-    if (!firstLine || firstLine.length < 3) {
-      return null;
-    }
-
-    // Phase 1: section-bounded search. Only runs when getSectionInfo
-    // returned a section with valid bounds (`sectionLocalText !== null`).
-    // On close+reopen Obsidian often hands us a section whose bounds do
-    // NOT contain the metadata paragraph because the heading task and
-    // its metadata paragraph were chunked into separate post-processor
-    // invocations — Phase 1 misses in that case and we fall through.
-    // Phase 2 (below) is the unified full-file search that handles both
-    // "no section available" and "section missed the metadata" cases.
-    if (sectionLocalText !== null) {
-      const sectionAttempt = this.tryLocateMetadataLine(
-        firstLine,
-        sectionLocalText,
-        lines,
-        scopeStart,
-      );
-      if (sectionAttempt) {
-        return sectionAttempt;
-      }
-    }
-    // Phase 2: full-file search (no section available, or section-bounded
-    // search in Phase 1 returned null because the metadata text was
-    // outside the section's bounds).
-    return this.tryLocateMetadataLine(firstLine, null, lines, 0);
+    ...args: Parameters<ReaderTaskLocator['computeMetadataLineScope']>
+  ): ReturnType<ReaderTaskLocator['computeMetadataLineScope']> {
+    return this.taskLocator.computeMetadataLineScope(...args);
   }
 
   /**
@@ -2374,46 +2450,19 @@ export class ReaderViewFormatter {
    * `lines` array.
    */
   private tryLocateMetadataLine(
-    firstLine: string,
-    sectionLocalText: string | null,
-    lines: string[],
-    scopeStart: number,
-  ): { metadataLineIdx: number; scopeStart: number } | null {
-    const searchHaystack = sectionLocalText ?? lines.join('\n');
-    const localIdx = searchHaystack.lastIndexOf(firstLine);
-    if (localIdx < 0) {
-      return null;
-    }
-    const metadataLineIdx = sectionLocalText
-      ? scopeStart +
-        (sectionLocalText.substring(0, localIdx).match(/\n/g)?.length ?? 0)
-      : (searchHaystack.substring(0, localIdx).match(/\n/g)?.length ?? 0);
-    if (metadataLineIdx <= scopeStart) {
-      return null;
-    }
-    return { metadataLineIdx, scopeStart };
+    ...args: Parameters<ReaderTaskLocator['tryLocateMetadataLine']>
+  ): ReturnType<ReaderTaskLocator['tryLocateMetadataLine']> {
+    return this.taskLocator.tryLocateMetadataLine(...args);
   }
 
   /**
    * Whether a single source line counts as a preceding task line.
    * Checks both the regular task regex and the heading task regex/method.
    */
-  private isTaskSourceLine(line: string, parser: TaskParser): boolean {
-    if (!line) {
-      return false;
-    }
-    // TaskParser constructs testRegex and headingRegex without the `g`
-    // flag, so .test() is stateless and we don't need to reset lastIndex.
-    if (parser.testRegex && parser.testRegex.test(line)) {
-      return true;
-    }
-    if (parser.headingRegex && parser.headingRegex.test(line)) {
-      return true;
-    }
-    if (typeof parser.isHeadingTaskLine === 'function') {
-      return parser.isHeadingTaskLine(line);
-    }
-    return false;
+  private isTaskSourceLine(
+    ...args: Parameters<ReaderTaskLocator['isTaskSourceLine']>
+  ): ReturnType<ReaderTaskLocator['isTaskSourceLine']> {
+    return this.taskLocator.isTaskSourceLine(...args);
   }
 
   /**
@@ -2422,12 +2471,10 @@ export class ReaderViewFormatter {
    * span anywhere in its subtree, carries the `.task-list-item` class,
    * or whose text content starts with a known task keyword.
    */
-  private siblingHasTask(sibling: Element): boolean {
-    return Boolean(
-      sibling.querySelector('.todoseq-keyword-formatted') ||
-      sibling.classList.contains('task-list-item') ||
-      this.containsTaskKeyword(sibling.textContent || ''),
-    );
+  private siblingHasTask(
+    ...args: Parameters<ReaderTaskLocator['siblingHasTask']>
+  ): ReturnType<ReaderTaskLocator['siblingHasTask']> {
+    return this.taskLocator.siblingHasTask(...args);
   }
 
   /**
@@ -2445,120 +2492,28 @@ export class ReaderViewFormatter {
    * invocation places the metadata paragraph in a DOM tree whose sibling
    * relationship to the preceding task may not be directly visible.
    */
-  private hasTaskInPreviousSiblings(paragraph: HTMLParagraphElement): boolean {
-    // Phase 1: walk the paragraph's own previous-element-sibling chain.
-    let sibling: Element | null = paragraph.previousElementSibling;
-    while (sibling) {
-      if (this.siblingHasTask(sibling)) {
-        return true;
-      }
-      sibling = sibling.previousElementSibling;
-    }
-
-    // Phase 2: walk up the parent chain. At every level, walk back through
-    // that ancestor's previous element siblings looking for a task
-    // indicator. Catches the typical layout (`<el-h6>` and `<el-p>`
-    // siblings inside the markdown section) as well as more deeply
-    // nested wrappers like multiple section outline divs.
-    let ancestor: HTMLElement | null = paragraph.parentElement;
-    while (ancestor) {
-      let prev: Element | null = ancestor.previousElementSibling;
-      while (prev) {
-        if (this.siblingHasTask(prev)) {
-          return true;
-        }
-        prev = prev.previousElementSibling;
-      }
-      ancestor = ancestor.parentElement;
-    }
-    return false;
+  private hasTaskInPreviousSiblings(
+    ...args: Parameters<ReaderTaskLocator['hasTaskInPreviousSiblings']>
+  ): ReturnType<ReaderTaskLocator['hasTaskInPreviousSiblings']> {
+    return this.taskLocator.hasTaskInPreviousSiblings(...args);
   }
 
   /**
    * Check if there's a task before the date line within the paragraph
    */
   private hasTaskBeforeDateInParagraph(
-    paragraph: HTMLParagraphElement,
-  ): boolean {
-    const childNodes = Array.from(paragraph.childNodes);
-    let dateLineFound = false;
-    let textBeforeDate = '';
-
-    for (const node of childNodes) {
-      if (dateLineFound) break;
-
-      if (node.nodeType === Node.TEXT_NODE) {
-        const nodeText = node.textContent || '';
-        const dateIndex = this.findFirstKeywordIndex(nodeText);
-
-        if (dateIndex >= 0) {
-          textBeforeDate += nodeText.substring(0, dateIndex);
-          dateLineFound = true;
-        } else {
-          textBeforeDate += nodeText;
-        }
-      } else if (node.nodeName === 'BR') {
-        if (this.containsTaskKeyword(textBeforeDate.trim())) {
-          return true;
-        }
-        textBeforeDate = '';
-      } else if (node.nodeType === Node.ELEMENT_NODE) {
-        const element = node as HTMLElement;
-        const elementText = element.textContent || '';
-        const dateIndex = this.findFirstKeywordIndex(elementText);
-
-        if (dateIndex >= 0) {
-          textBeforeDate += elementText.substring(0, dateIndex);
-          dateLineFound = true;
-        } else {
-          textBeforeDate += elementText;
-        }
-      }
-    }
-
-    // Check any remaining text before the date line
-    if (this.containsTaskKeyword(textBeforeDate.trim())) {
-      return true;
-    }
-
-    // If the paragraph only contains a date line (no task text before it),
-    // check if the previous sibling is a task
-    if (dateLineFound && textBeforeDate.trim() === '') {
-      const prevSibling = paragraph.previousElementSibling;
-      if (prevSibling) {
-        const prevText = prevSibling.textContent || '';
-        return this.containsTaskKeyword(prevText);
-      }
-    }
-
-    return false;
+    ...args: Parameters<ReaderTaskLocator['hasTaskBeforeDateInParagraph']>
+  ): ReturnType<ReaderTaskLocator['hasTaskBeforeDateInParagraph']> {
+    return this.taskLocator.hasTaskBeforeDateInParagraph(...args);
   }
 
   /**
    * Process SCHEDULED:, DEADLINE:, and CLOSED: keywords in a paragraph
    */
   private processDateKeywordsInParagraph(
-    paragraph: HTMLParagraphElement,
-  ): void {
-    const dateKeywords = [
-      { keyword: 'SCHEDULED:', type: 'scheduled' as const },
-      { keyword: 'DEADLINE:', type: 'deadline' as const },
-      { keyword: 'CLOSED:', type: 'closed' as const },
-      { keyword: 'STARTED:', type: 'started' as const },
-    ];
-
-    const text = paragraph.textContent || '';
-
-    for (const { keyword, type } of dateKeywords) {
-      if (!text.includes(keyword)) continue;
-
-      // Find the text node containing this keyword
-      const result = this.findDateKeywordNode(paragraph, keyword);
-      if (!result) continue;
-
-      const { node, index } = result;
-      this.wrapDateKeyword(node, index, keyword, type);
-    }
+    ...args: Parameters<ReaderTaskLocator['processDateKeywordsInParagraph']>
+  ): ReturnType<ReaderTaskLocator['processDateKeywordsInParagraph']> {
+    return this.taskLocator.processDateKeywordsInParagraph(...args);
   }
 
   /**
@@ -2730,7 +2685,7 @@ export class ReaderViewFormatter {
     const keywords = element.querySelectorAll('.todoseq-keyword-formatted');
 
     keywords.forEach((keyword: Element) => {
-      if (!keyword.instanceOf(HTMLElement)) {
+      if (!(keyword instanceof HTMLElement)) {
         return;
       }
 
@@ -3065,7 +3020,7 @@ export class ReaderViewFormatter {
           }
         }
         // If no parsed task found, return a minimal task for this line
-        const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escapedKeyword = escapeRegExp(keyword);
         const minimalTask: Task = {
           path: file.path,
           line: lineNumber,

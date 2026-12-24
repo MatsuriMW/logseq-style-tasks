@@ -34,7 +34,6 @@ graph TB
              EventCoordinator["EventCoordinator<br/>Unified Event Handling"]
              PropertySearchEngine["PropertySearchEngine<br/>Property Search"]
              StateTransitionManager["TaskStateTransitionManager<br/>State Transitions"]
-             ChangeTracker["ChangeTracker<br/>Expected Change Tracking"]
              RecurrenceCoordinator["RecurrenceCoordinator<br/>Recurrence Coordination + Date Math"]
              TransitionParser["TransitionParser<br/>State Transition Syntax"]
              SmartDateProcessor["SmartDateProcessor<br/>Date Conversion"]
@@ -123,7 +122,6 @@ graph TB
     Main --> UIManager
     Main --> EventCoordinator
     Main --> PropertySearchEngine
-    Main --> ChangeTracker
     Main --> RecurrenceCoordinator
     Main --> SmartDateProcessor
 
@@ -148,7 +146,6 @@ graph TB
     UpdateCoordinator --> StateManager
     UpdateCoordinator --> TaskWriter
     UpdateCoordinator --> UIManager
-    UpdateCoordinator --> ChangeTracker
     UpdateCoordinator --> RecurrenceCoordinator
 
     Main --> ArchiveService
@@ -206,7 +203,7 @@ graph TB
     classDef external fill:#f5f5f5
 
     class Main pluginLayer
-    class StateManager,VaultScanner,UpdateCoordinator,EditorController,TaskWriter,EventCoordinator,PropertySearchEngine,TaskStateTransitionManager,ChangeTracker,RecurrenceCoordinator,SmartDateProcessor,SavedSearchManager,ArchiveService serviceLayer
+    class StateManager,VaultScanner,UpdateCoordinator,EditorController,TaskWriter,EventCoordinator,PropertySearchEngine,TaskStateTransitionManager,RecurrenceCoordinator,SmartDateProcessor,SavedSearchManager,ArchiveService serviceLayer
     class UIManager,TaskListView,TaskWriter,ReaderFormatter,EmbeddedProcessor,SearchOptionsDropdown,SearchSuggestionDropdown,DatePicker,SavedSearchDialog,TaskContextMenu,TaskDragDropHandler,TaskItemRenderer,TaskListFilter,ChunkedRenderQueue,TaskElementCache,EmbeddedTaskItemRenderer,EmbeddedTaskListManager,EmbeddedTaskListEventHandler,ArchiveDialog uiLayer
     class TaskParser,OrgModeParser,CodeCommentParser,ParserRegistry,LanguageRegistry,DateParser,NaturalDateParser parserLayer
     class Search,SearchParser,SearchEvaluator searchLayer
@@ -221,17 +218,16 @@ graph TB
 - These are fundamental services that must be created early and are used by multiple components
 - `TaskStateManager` - Central state management
 - `KeywordManager` - Keyword classification
-- `ChangeTracker` - Expected change tracking (shared across components)
 
 **Dependent Services (created in PluginLifecycleManager):**
 
 - These are services that depend on core services and are managed together as a lifecycle group
-- `VaultScanner` - File monitoring (receives `TaskStateManager`, `KeywordManager`, `ChangeTracker`)
-- `TaskUpdateCoordinator` - Update pipeline (receives `TaskStateManager`, `KeywordManager`, `ChangeTracker`)
+- `VaultScanner` - File monitoring (receives `TaskStateManager`, `KeywordManager`)
+- `TaskUpdateCoordinator` - Update pipeline (receives `TaskStateManager`, `KeywordManager`)
 - `ArchiveService` - Auto-Archive engine (receives `KeywordManager`, `taskArchive` settings); constructed after `TaskUpdateCoordinator` because apply wiring delegates writes to it
-- `EmbeddedTaskListProcessor` - Embedded lists (receives `TaskUpdateCoordinator`)
+- `TodoseqCodeBlockProcessor` - Embedded lists (receives `TaskUpdateCoordinator`)
 - `EventCoordinator` - Event handling (receives `VaultScanner`, `PropertySearchEngine`)
-- `SmartDateProcessor` - Automatic date conversion (created with main plugin instance; `setEnabled()` controlled by setting)
+- `SmartDateProcessor` - Automatic date conversion (constructed by the lifecycle manager with the main plugin instance; `setEnabled()` controlled by setting)
 - `CodeCommentTaskParser` - Code file scanning (conditionally registered with `ParserRegistry` when `scanCodeFiles` setting enabled)
 - Other UI and lifecycle components
 
@@ -240,8 +236,7 @@ graph TB
 1. **Clear separation**: Core services vs dependent services
 2. **Avoids circular dependencies**: Core services created first, dependent services can safely reference them
 3. **Centralized lifecycle**: `PluginLifecycleManager` handles all dependent service initialization and cleanup
-4. **Shared state**: `ChangeTracker` is a single shared instance, not duplicated across components
-5. **Consistent ownership**: Each component has a clear owner responsible for its lifecycle
+4. **Consistent ownership**: Each component has a clear owner responsible for its lifecycle
 
 ## Component Layering and Separation of Concerns
 
@@ -251,18 +246,20 @@ graph TB
 
 - **Responsibility**: Single source of truth for all task data
 - **Key Patterns**: Observer pattern for reactive updates, defensive copying, re-add on undo (`optimisticUpdate()` re-adds a task absent from the manager — the archived → non-archived undo path, since archived tasks are not collected on rescan)
-- **Interface**: `getTasks()` (returns shallow copy), `setTasks()`, `subscribe(callback)`, `findTaskByPathAndLine()`, `optimisticUpdate()`, `updateTaskByPathAndLine()`, `addTask()`, `removeTasks()`, `adjustLineIndices()`
+- **Interface**: `findTaskByPathAndLine(path, line, cellIndex?)` (cellIndex disambiguates table-cell siblings), `getTasks()` (returns shallow copy), `setTasks()`, `subscribe(callback)`, `optimisticUpdate()`, `updateTaskByPathAndLine()`, `addTask()`, `removeTasks()`, `adjustLineIndices()`
 - **Mutation Policy**: External consumers receive shallow copies; internal methods may mutate task objects for performance
 
 **VaultScanner** (`src/services/vault-scanner.ts`)
 
-- **Responsibility**: File system monitoring, incremental scanning, owns KeywordManager
+- **Responsibility**: File system monitoring, incremental scanning, owns KeywordManager. Publication is generation-aware: an active full scan journals paths whose state changed while it ran (incremental update, delete, rename, plugin write) and, in one synchronous tail before each partial/final `setTasks`, replaces its older snapshot for those paths with the current central state. Clean paths keep their scan result; no extra parse or clone happens in the tail.
 - **Key Patterns**: Event-driven architecture, performance optimization, yielding to event loop
 - **Interface**: `scanVault()`, `updateSettings()`, `getKeywordManager()`, `getParserRegistry()`, `getParser()`, plus inherited `on/off/emit/removeAllListeners` from `EventEmitter<VaultScannerEvents>` for typed event subscription (see [EventEmitter](#eventemittert-src-utilsevent-emitterts))
 - **Ownership**: Receives and uses KeywordManager instance; receives fully configured ParserRegistry via constructor
 - **Skip Set**: Uses timestamp-based expiration for `skipIncrementalChanges` set (5-second window) to handle chained rapid updates properly
 
 **TaskUpdateCoordinator** (`src/services/task-update-coordinator.ts`)
+
+The unified `updateTask` entry is also the blocked-completion gate. Before it reserves a file generation or performs an optimistic mutation, it consults the current `TaskDependencyManager` snapshot for incomplete→completed state transitions. The default-on `enforceBlockedTasks` setting controls the gate; `forceCompletion` is an explicit, narrowly scoped bypass used by the Complete anyway menu action and the `complete-blocked-task` command. The dependency manager is injected by `PluginLifecycleManager`, so the gate uses the same revisioned graph as search and rendering. Dependency-property mutations (`BLOCKER` add/remove, archive history and promotion) also route through `updateTask` as a typed `dependency-reference` update, so they serialize with state and date writes in the per-file queue; `TaskWriter` remains the primary content writer for task lines and their metadata; the documented exceptions are inline editor-command edits in `EditorController`, block-anchor relocation in `task-block-anchor.ts`, and reference-link repair in `task-reference-service.ts`. Task identity writes (ID and Markdown block anchor) remain TaskWriter operations, and the context menu only copies after a successful persistence result.
 
 - **Responsibility**: Centralized, unified update pipeline with optimistic UI and race condition prevention
 - **Key Patterns**: Command pattern, optimistic updates, sync/async phase separation, per-task locking, file queue management
@@ -272,8 +269,7 @@ graph TB
   - **Sync Phase**: Always completes immediately - optimistic update, DOM manipulation, UI refresh
   - **Async Phase**: Background execution - file write, recurrence scheduling, state finalization
   - **Update Types**: `state`, `scheduled-date`, `deadline-date`, `priority`, `closed-date`, `recurrence`
-  - **Update Sources**: `editor`, `reader`, `task-list`, `embedded`
-- **Change Tracking**: Uses `ChangeTracker` to register expected file changes with content hashing
+  - **Update Sources**: `editor`, `reader`, `task-list`, `embedded`, `archive-undo` (archive undo restores journaled state verbatim — deliberately skips the recurrence rollover)
 - **Recurrence Handling**: Uses `originalNewState` to track user's requested completion state, schedules `RecurrenceCoordinator` for date advancement
 - **Undo re-add**: state finalization re-adds a task that is absent from the manager (`addTask`), completing the archived → non-archived undo path when the async phase resolved a different line via `rawText`
 - **Per-Task Locking**: Uses `pendingTaskUpdates` Map to serialize rapid updates to the same task (path + line)
@@ -284,7 +280,7 @@ graph TB
 
 - **Responsibility**: Auto-Archive engine — evaluates which completed tasks match archive criteria and applies/undoes bulk keyword rewrites
 - **Key Patterns**: Pure/injected design (file writes and state access via `ApplyArchiveDeps`/`UndoDeps`), immutable product invariants (no-CLOSED never matches; first enabled mapping wins; archived states terminal), per-match re-verification before write, per-match error containment in apply and undo (a partially failed run still journals the tasks it archived, so undo covers exactly what executed), session undo journal with per-line verification, `RegexCache` for undo line patterns
-- **Interface**: `evaluateArchiveCriteria()`, `applyArchives()`, `undoLastRun()`, `hasUndoableRun()`, `isRunning()`, `shouldAutoArchive()`, `updateKeywordManager()`
+- **Interface**: `evaluateArchiveCriteria()`, `applyArchives()`, `undoLastRun()`, `hasUndoableRun()`, `isRunning()`, `updateKeywordManager()`; auto-run eligibility is the module-level `shouldAutoArchive()` helper
 - **KeywordManager Currency**: holds a replaceable reference — `recreateParser()` swaps in the fresh manager via `updateKeywordManager()` (KeywordManager snapshots its resolution at construction; a stale reference rejected newly added archived keywords as invalid targets)
 - **Used by**: `PluginLifecycleManager` (commands, auto-run, undo), `ArchiveDialog`
 - **Ownership**: Created and owned by `PluginLifecycleManager`; stored on main plugin as `archiveService`
@@ -295,7 +291,7 @@ graph TB
 - **Key Patterns**: Bridge pattern, command delegation
 - **Interface**: Task cycling, priority changes, keyword toggling
 - **Command Palette Actions**: Provides three editor-specific commands that use `editorCheckCallback`:
-  - **Open context menu** (`open-context-menu`, icon: `more-horizontal`): Opens the task context menu at cursor position, providing access to priority, scheduled date, deadline date, and copy/move to today options. Uses CodeMirror editor API (`cmEditor.coordsAtPos()`) to get screen coordinates for positioning the menu. Only appears when cursor is on a valid task line.
+  - **Open context menu** (`open-context-menu`, icon: `square-menu`): Opens the task context menu at cursor position, providing access to priority, scheduled date, deadline date, and copy/move to today options. Uses CodeMirror editor API (`cmEditor.coordsAtPos()`) to get screen coordinates for positioning the menu. Only appears when cursor is on a valid task line.
   - **Open scheduled date picker** (`open-scheduled-date-picker`, icon: `calendar-clock`): Opens the date picker dialog for setting the scheduled date at cursor position. Uses CodeMirror editor API for positioning. Only appears when cursor is on a valid task line.
   - **Open deadline date picker** (`open-deadline-date-picker`, icon: `calendar-range`): Opens the date picker dialog for setting the deadline date at cursor position. Uses CodeMirror editor API for positioning. Only appears when cursor is on a valid task line.
 - **Implementation Details**: All three commands delegate to methods in EditorController: `handleOpenContextMenuAtCursor()`, `handleOpenScheduledDatePickerAtCursor()`, and `handleOpenDeadlineDatePickerAtCursor()`. These methods use the standard Obsidian `editorCheckCallback` signature `(checking: boolean, editor: Editor, view: MarkdownView)` and integrate with `TaskUpdateCoordinator` for task updates.
@@ -304,24 +300,27 @@ graph TB
 
 - **Responsibility**: Atomic file operations, state preservation, formatting, editor-aware writes
 - **Key Patterns**: Strategy pattern, atomic operations, editor/vault API handling
-- **Interface**: `updateTaskState()`, `applyLineUpdate()`, `writeLines()`, `generateTaskLine()`, file persistence, date update methods
-- **Inline Date-Line Helpers**: SCHEDULED/DEADLINE/CLOSED line insertion/removal is inlined as private methods on `TaskWriter` (`updateOrInsertDateLine`, `removeDateLine`, `calcDateLineInsertIndex`, `getEffectiveDateLineIndent`, `getExistingDateLineIndent` — formerly a separate `DateLineOperator` module). Insertion rules: SCHEDULED before DEADLINE; DEADLINE after SCHEDULED; CLOSED after both. Both Editor-API and Vault-API paths route through these shared helpers for consistent indent preservation.
-- **Editor Awareness**: Uses Editor API (`editor.replaceRange()`) for active files in source mode to preserve cursor/selection/folds; falls back to Vault API for inactive files or preview mode
-- **Multiple Line Writes**: `writeLines()` method for writing multiple lines while maintaining editor awareness
+- **Interface**: `updateTaskState()`, `updateTaskCycleState()`, `applyLineUpdate()`, `applyRecurrenceUpdate()`, static `generateTaskLine()`, date update methods (`updateTaskScheduledDate()`, `removeTaskScheduledDate()`, `updateTaskDeadlineDate()`, `removeTaskDeadlineDate()`, `updateTaskStartedDate()`, `updateTaskClosedDate()`, `removeTaskClosedDate()`), file persistence
+- **Inline Date-Line Helpers**: SCHEDULED/DEADLINE/CLOSED/STARTED line insertion/removal is inlined as private methods on `TaskWriter` (`updateOrInsertDateLine`, `updateOrInsertStartedDateLine`, `removeDateLine`, `removeDateLineInEditor`, `calcDateLineInsertIndex`, `getEffectiveDateLineIndent`, `getExistingDateLineIndent` — formerly a separate `DateLineOperator` module). Insertion order: STARTED first (immediately under the task), then SCHEDULED before DEADLINE, CLOSED after both. Both Editor-API and Vault-API paths route through these shared helpers for consistent indent preservation.
+- **Editor Awareness**: Uses Editor API (`editor.replaceRange()`) for active files in source mode to preserve cursor/selection/folds; falls back to Vault API (`vault.process()`) for inactive files or preview mode
+- **Table-Cell Writes**: tasks in markdown table cells are written via `applyTableCellUpdate()`, a cell-level `vault.process()` path that rewrites only the cell content, never the surrounding table row structure
+- **Extracted Writers**: table-cell writes live in `TaskTableWriter` (`src/services/task-table-writer.ts`) and properties-drawer writes in `TaskPropertiesWriter` (`src/services/task-properties-writer.ts`); `TaskWriter` owns and delegates to both and remains the public write entry point
 - **Atomic CLOSED Date Handling**: For non-source mode, CLOSED date is handled atomically with task line update in a single `vault.process()` operation
-- **Line Delta Returns**: Date update methods (`updateTaskScheduledDate()`, `removeTaskScheduledDate()`, `updateTaskDeadlineDate()`, `removeTaskDeadlineDate()`) return `Task & { lineDelta?: number }` for line index adjustments
+- **STARTED Date Handling**: `updateTaskStartedDate()` is mode-gated by the `startedDateMode` setting (`'first'` writes the stamp once; `'last'` re-stamps on each fresh entry into an active state); recurring-task rollover clears the finished occurrence's STARTED line inside the same atomic write. `parseStartedDateFromLine()` (static) re-reads a retained STARTED line on both write paths so rapid stale-snapshot state updates keep the correct date
+- **Line Delta Returns**: Date update methods return `Task & { lineDelta?: number }` for line index adjustments
 - **Checkbox Preservation**: Preserves list marker character (`-`, `*`, `+`) and checkbox state when changing to archived states
 
 **EventCoordinator** (`src/services/event-coordinator.ts`)
 
 - **Responsibility**: Unified vault event handling with debouncing and batching
 - **Key Patterns**: Event aggregation, debouncing, batch processing
-- **Interface**: `onFileChange()`, `initialize()`, `setVaultScanner()`, `setPropertySearchEngine()`, plus inherited `on/off/removeAllListeners` from `EventEmitter<EventCoordinatorEvents>` (typed event subscription; emit is protected). See [EventEmitter](#eventemittert-src-utilsevent-emitterts).
+- **Interface**: `onFileChange()`, `initialize()`, plus inherited `on/off/removeAllListeners` from `EventEmitter<EventCoordinatorEvents>` (typed event subscription; emit is protected). `VaultScanner` and `PropertySearchEngine` are injected as optional constructor parameters. See [EventEmitter](#eventemittert-src-utilsevent-emitterts).
 
 **PropertySearchEngine** (`src/services/property-search-engine.ts`)
 
 - **Responsibility**: Property-based search with caching and optimization
-- **Key Patterns**: Singleton, caching, async initialization
+- **Key Patterns**: Lifecycle-owned instance (created and destroyed by
+  `PluginLifecycleManager`; no static singleton), caching, async initialization
 - **Interface**: `searchProperties()`, `isReady()`, `onFileChanged()`, property cache management
 
 **TransitionParser** (`src/services/transition-parser.ts`)
@@ -339,7 +338,7 @@ graph TB
 - **Interface**: `isCompleted()`, `isActive()`, `isWaiting()`, `isInactive()`, `isArchived()`, `getGroup()`, `getAllKeywords()`, `getKeywordsForGroup()`, `getBuiltinActiveKeywords()`, `getBuiltinInactiveKeywords()`, `getBuiltinWaitingKeywords()`, `getBuiltinCompletedKeywords()`, `getBuiltinArchivedKeywords()`, `getDefaultInactive()`, `getDefaultActive()`, `getDefaultCompleted()`
 - **Default Keywords**: Provides methods to get default keywords for each group (`getDefaultInactive()`, `getDefaultActive()`, `getDefaultCompleted()`) which prefer standard keywords (TODO, DOING, DONE) when available
 - **Used by**: TaskParser, OrgModeTaskParser, VaultScanner (owns instance), TaskWriter, EditorController, RecurrenceCoordinator, UI components (task-list-view, task-renderer), task-sort, task-urgency
-- **Ownership**: VaultScanner creates and owns the KeywordManager instance; components get it via `vaultScanner.getKeywordManager()`
+- **Ownership**: the initial instance is created in `main.ts`; `VaultScanner` recreates it on settings updates and exposes the current instance via `vaultScanner.getKeywordManager()`
 
 **TaskStateTransitionManager** (`src/services/task-state-transition-manager.ts`)
 
@@ -348,21 +347,13 @@ graph TB
 - **Interface**: `getNextState()`, `getCycleState()`, `canTransition()`, `isArchivedState()`
 - **Used by**: TaskWriter, EditorController, UI components
 
-**ChangeTracker** (`src/services/change-tracker.ts`)
-
-- **Responsibility**: Track expected file changes to prevent race conditions
-- **Key Patterns**: Content hashing, automatic expiration, per-file tracking
-- **Interface**: `registerExpectedChange()`, `isExpectedChange()`, `cleanup()`, `destroy()`
-- **Cross-Platform Hashing**: Uses a consistent hash function (not Node.js crypto) for all platforms to ensure compatibility
-- **Used by**: TaskUpdateCoordinator, VaultScanner
-
 **RecurrenceCoordinator** (`src/services/recurrence-coordinator.ts`)
 
 - **Responsibility**: Centralized coordination for recurrence updates (date advancement for recurring tasks) **and** owns the recurrence date math (next-date calculation + warning-period carry-over for repeats)
 - **Key Patterns**: Per-task tracking, delayed updates, vault-based file operations, pure-math date calculation
 - **Interface**: `scheduleRecurrence()`, `cancelRecurrence()`, `performRecurrenceUpdate()`, `calculateNextDates()`, `destroy()`, `setTaskUpdateCoordinator()`, `setKeywordManager()`
 - **Inline Date Math**: `calculateNextDates()` is an inlined public method on `RecurrenceCoordinator` (the previous delegation to a separate `RecurrenceManager` service has been removed). It accepts the structural `RecurrenceDateLineParser` interface — which replaces the deleted `DateLineParser` interface — and any object satisfying its `getDateLineType(line, indent)` shape is accepted. The pure-math result is typed as `RecurrenceDateCalculationResult`, while the orchestration result (`performRecurrenceUpdate`) is typed as `RecurrenceUpdateResult`. The two result types are intentionally separate shapes (no field overlap — cross-assignment is a compile error) to prevent accidental confusion between math output and orchestration outcome. Warning-period semantics: `-Nd` (non-firstOnly) is preserved across repeats; `--Nd` (isFirstOnly) is stripped after first occurrence (returned as `null` to signal stripping downstream).
-- **Vault-Based Reads**: `getFileContent()` always reads from vault (not editor buffer) to ensure latest content
+- **Editor-Aware Reads**: `getFileContent()` prefers the live editor buffer (source-mode view of the file) and falls back to a vault read, so a recurrence update never overwrites unsaved edits
 - **TaskUpdateCoordinator Integration**: Uses `setTaskUpdateCoordinator()` to avoid circular dependency, delegates all updates to `TaskUpdateCoordinator`
 - **State Independence**: For recurring tasks (those with repeat dates), advances dates regardless of current task state (since DONE state is intentionally skipped during completion)
 - **Used by**: TaskUpdateCoordinator, VaultScanner
@@ -401,6 +392,7 @@ graph TB
 - **Key Patterns**: Observer pattern, component-based rendering
 - **Interface**: Obsidian View API implementation
 - **Task Updates**: Uses `updateTaskState()` directly through `TaskUpdateCoordinator` with task object
+- **Modules**: `task-list-view.ts` holds view state and lifecycle and delegates to focused modules: `task-list-toolbar.ts` (toolbar construction), `task-issues-surface.ts` (issues indicator and panel), `search-suggestions.ts` (suggestion dropdowns, history capture, debounced settings save), `saved-searches.ts` (saved-search dialogs and bookmark button), `task-list-task-actions.ts` (context-menu callbacks and task mutations), `task-list-navigation.ts` (opening task locations), `task-list-main-tab.ts` (main-tab margins, readable line length, background menu) and `task-list-renderer.ts` (search filtering, row reconciliation, lazy pagination)
 
 **ReaderViewFormatter** (`src/view/markdown-renderers/reader-formatting.ts`)
 
@@ -408,6 +400,7 @@ graph TB
 - **Key Patterns**: Double-click detection, settings change detection
 - **Interface**: `registerPostProcessor()`, `updateSettings()`, `cleanup()`, keyword styling, state menus
 - **Task Updates**: Uses `updateTaskByPath()` through `TaskUpdateCoordinator`
+- **Extracted Renderers**: priority-pill rendering lives in `reader-priority-pills.ts`, the properties disclosure and line/range helpers in `reader-metadata.ts`, and source-line location in `reader-task-locator.ts`; the formatter owns the post-processor pipeline and delegates to all three
 
 **StatusBarManager** (`src/view/editor-extensions/status-bar.ts`)
 
@@ -426,6 +419,7 @@ graph TB
 - **Responsibility**: Context menu generation for task state changes
 - **Key Patterns**: Dynamic menu building, state categorization
 - **Interface**: `getSelectableStatesForMenu()`, menu generation
+- **Menu policy**: Forces a DOM menu on desktop (macOS `nativeMenus` vault config defaults to true); leaves the menu native on mobile, where Obsidian 1.16 renders `Menu` natively and owns placement inside the sidebar document.
 
 **TodoseqCodeBlockProcessor** (`src/view/embedded-task-list/code-block-processor.ts`)
 
@@ -484,15 +478,15 @@ graph TB
 - **Responsibility**: Abstract base class for modal dialogs providing common functionality for dialog management
 - **Key Patterns**: Single-instance active dialog management, backdrop handling, keyboard navigation, positioning logic
 - **Interface**: `hide()`, `isVisible()`, `cleanup()`, `positionDialog()`, `attachGlobalListeners()`, `detachGlobalListeners()`, `moveFocus()`
-- **Features**: Global menu management (only one menu open at a time); phone-specific backdrop and centered positioning; desktop cursor-based positioning with viewport bounds checking; arrow key navigation; scroll-to-hide behavior; mobile touch suppression delay
-- **Subclasses**: DatePicker, StateMenuBuilder, TaskContextMenu
+- **Features**: Global menu management (only one menu open at a time); phone-specific backdrop and centered positioning; desktop cursor-based positioning with viewport bounds checking; arrow key navigation; scroll-to-hide behavior; mobile touch suppression delay. Listeners and positioning bind to the host element's `doc`/`win` via `src/utils/element-context.ts`, so popups stay in pop-out windows and the Obsidian 1.16 phone sidebar document.
+- **Subclasses**: DatePicker, TaskContextMenu (`StateMenuBuilder` is a standalone class, not a `BaseDialog` subclass)
 
 **BaseDropdown** (`src/view/components/base-dropdown.ts`)
 
 - **Responsibility**: Abstract base class for dropdown components providing common positioning, event handling, and keyboard navigation
 - **Key Patterns**: Input-relative positioning, visibility change callbacks, blur handling
 - **Interface**: `show()`, `hide()`, `isVisible()`, `handleKeyDown()`, `updatePosition()`, `setOnVisibilityChange()`, `cleanup()`
-- **Features**: Positioned below input element; tracks visibility state; keyboard navigation (ArrowDown, ArrowUp, Enter, Escape, Tab); resize and scroll repositioning
+- **Features**: Positioned below input element; tracks visibility state; keyboard navigation (ArrowDown, ArrowUp, Enter, Escape, Tab); resize and scroll repositioning. Position and events bind to the input's owning document/window via `src/utils/element-context.ts`.
 - **Subclasses**: SearchOptionsDropdown, SearchSuggestionDropdown
 
 **TaskDragDropHandler** (`src/view/task-list/task-drag-drop.ts`)
@@ -518,8 +512,9 @@ graph TB
 - **Responsibility**: View mode and sort method management for the task list, including three-block sorting (active, future, completed)
 - **Key Patterns**: Cached keyword sort config, three-block sorting system
 - **Interface**: `getViewMode()`, `setViewMode()`, `getSortMethod()`, `setSortMethod()`, `filterTasksByViewMode()`, `transformForView()`, `getKeywordSortConfig()`
-- **Sort Methods**: default, sortByScheduled, sortByDeadline, sortByClosedDate, sortByPriority, sortByUrgency, sortByKeyword
+- **Sort Methods**: default, sortByScheduled, sortByDeadline, sortByClosedDate, sortByStarted, sortByPriority, sortByUrgency, sortByKeyword
 - **View Modes**: showAll, sortCompletedLast, hideCompleted
+- **Hidden-count invariant**: `countHiddenByFilters()` shares `classifyTask` + warning-period settings with `transformForView()`, so shown + hidden-future + hidden-completed always equals the input count
 - **Used by**: TaskListView
 
 **ChunkedRenderQueue** (`src/view/task-list/chunked-render-queue.ts`)
@@ -536,8 +531,14 @@ graph TB
 - **Responsibility**: DOM element caching for task items to avoid redundant re-rendering
 - **Key Patterns**: Path:line key-based cache, Map storage
 - **Interface**: `get(task)`, `set(task, element)`, `invalidate(task)`, `invalidateByKey(key)`, `clear()`, `has(task)`
-- **Cache Key**: `${task.path}:${task.line}`
+- **Cache Key**: `getTaskKey(task)` — `${task.path}:${task.line}`, plus `:${cellIndex}` for table-cell tasks
 - **Used by**: TaskListView
+
+**Shared row primitives** (`src/view/shared/`)
+
+- **Responsibility**: Row-level rendering and interaction pieces consumed by both the Task List and embedded-list item renderers
+- **Modules**: `task-row-text.ts` (link/tag scanning with surface-supplied classes), `task-row-dates.ts` (warning days, arrow direction, warning-period tooltip), `task-row-checkbox.ts` (checkbox presentation/build and the shared toggle skeleton), `task-row-badges.ts` (keyword shell, priority badge, subtask indicator), `task-row-dependency.ts` (dependency marker glyph), `long-press.ts` (touch long-press gesture), `menu-position.ts` (menu-at-event fallback)
+- **Surface contract**: `src/view/shared/` owns the row primitives (checkbox, keyword/priority badges, date helpers, text-with-links) consumed by the Task List and embedded list renderers; every surface-specific CSS class, wrapper element and handler wiring stays in its renderer. Reader/editor surfaces are not yet unified: `reader-formatting.ts` still renders its own row decorations.
 
 **EmbeddedTaskItemRenderer** (`src/view/embedded-task-list/embedded-task-item-renderer.ts`)
 
@@ -567,7 +568,7 @@ graph TB
 **DashboardCodeBlockProcessor** (`src/view/embedded-dashboard/dashboard-code-block-processor.ts`)
 
 - **Responsibility**: `todoseq-dashboard` code block processing — aggregated dashboard cards (counts grouped by state, priority, keyword, tag, or date bucket) embedded in any note
-- **Key Patterns**: Post-processor registration, 150ms-debounced `TaskStateManager` subscription (no skip-echo flag — dashboards never write tasks), code block tracking with file delete/rename untracking
+- **Key Patterns**: Post-processor registration, archived-task exclusion at the processor input gate (`filterArchivedTasks()`, matching the vault-scanner and Task List rules), 150ms-debounced `TaskStateManager` subscription (no skip-echo flag — dashboards never write tasks), code block tracking with file delete/rename untracking
 - **Interface**: `registerProcessor()`, `refreshAllDashboards()`, `updateSettings()`, `cleanup()`
 - **Used by**: `PluginLifecycleManager` (constructed + registered after the embedded list processor)
 
@@ -604,6 +605,7 @@ graph TB
 - **Responsibility**: Complex regex-based task extraction for Markdown files
 - **Key Patterns**: State machine, builder pattern, security-first design
 - **Interface**: Implements `ITaskParser`, `parseFile()`, `parseLine()`, language-aware parsing
+- **Section headings**: `parseFile`'s line loop tracks the nearest enclosing markdown heading into `Task.parentHeading` (hashes stripped; heading-task lines carry their own text; skipped inside code fences) — the data behind the search `heading:` prefix
 - **Creation**: TaskParser.create(keywordManager, app, urgencyCoefficients, parserSettings) - first parameter must be KeywordManager
 - **Subtasks**: Supports subtask detection via indented checkbox lines (see [Subtasks](#subtasks) section)
 
@@ -653,13 +655,15 @@ graph TB
 - **Key Patterns**: Parser combinators, syntax tree construction, AST caching with FIFO eviction
 - **Interface**: Query parsing, AST generation, property filter parsing, `clearCache()` for AST cache invalidation
 - **AST Cache**: `astCache: Map<string, SearchNode>` capped at 50 entries (`AST_CACHE_MAX_SIZE`) with strict FIFO eviction on insertion (`astCache.keys().next().value → delete`) when the size cap is reached. Repeat calls for the same query string return the identical AST instance — the AST is immutable post-parse (SearchEvaluator never mutates it), so sharing is safe. Invalid queries are not cached: the parser throws `SearchError` before reaching the cache-write branch, so invalid-query evaluation still re-parses on each call.
-- **Validation contract**: closed-domain values are rejected at parse time — `priority:` accepts only high/med/medium/low/none (aliases a/b/c) and date prefixes reject date-shaped calendar-invalid values (`2026-02-30`), including range bounds and `<`/`<=`/`>`/`>=` forms; open-domain values (path, file, tag, content, state, non-date words) stay accepted. Operator tokens are uppercase-only (`OR`/`AND`); lowercase `or`/`and` are ordinary search words. Errors are `SearchError`s surfaced to users via `Search.getError()`.
+- **Validation contract**: closed-domain values are rejected at parse time — `priority:` accepts only high/med/medium/low/none (aliases a/b/c), `blocked:` accepts only unquoted lowercase `true`/`false`, and date prefixes reject date-shaped calendar-invalid values (`2026-02-30`), including range bounds and `<`/`<=`/`>`/`>=` forms; open-domain values (path, file, tag, content, description, heading, state, non-date words) stay accepted. Operator tokens match case-insensitively (`OR`/`AND`); the quoted forms "or"/"and" search the literal words. Errors are `SearchError`s surfaced to users via `Search.getError()`.
 
 **SearchEvaluator** (`src/search/search-evaluator.ts`)
 
 - **Responsibility**: Task matching and filtering based on query AST
 - **Key Patterns**: Visitor pattern, filter chain execution, property search integration
-- **Interface**: Task evaluation, result filtering, `evaluatePropertyFilter()`
+- **Interface**: Task evaluation, result filtering, `evaluatePropertyFilter()`, and a batch-local dependency blocked-key set acquired once per pass for `blocked:` filters
+- **Default search domain**: an unprefixed term or phrase (`evaluateTerm`/`evaluatePhrase`, via `getSearchableFields`) matches the full original task line (`rawText`), the task's `DESCRIPTION:` line, the file path, or the filename. It also matches `text` when it differs from `rawText`: the parser strips the keyword, priority token and footnote/embed references, so displayed text such as `Review report` (from `Review[^1] report`) is not a contiguous substring of the raw line. Use `content:` for the displayed task text alone, `description:` for the description alone, and `heading:` for the enclosing heading. `parentHeading` is excluded from default matching and reached only through `heading:`.
+- **Text matching**: default mode folds both sides through `SearchTextCache` (`src/utils/search-text.ts`) — lowercase, NFD, removal of marks whose preceding base is Latin, the ø/ł/đ/ð/ħ/ı/ß/æ/œ/þ table, then NFC. Only pass-local non-ASCII values are memoized; ASCII takes a lowercase fast path. Strict mode (the A/a toggle) skips folding and compares original text. Phrase leaves use escaped literal text with Unicode outer boundaries (`[\p{L}\p{N}\p{M}\p{Pc}]` on each side), not `\b` or the `i` flag; prefix values keep their substring behavior. Tags are extracted from the original line before folding, and `state:` group aliases are resolved from the original value before any literal comparison.
 - **Note**: evaluation assumes parse-time validation has run — `DateUtils.parseDateValue` fails closed on invalid dates so the evaluator's remaining `false` fallbacks are last-resort, not primary behavior
 
 **SearchTokenizer** (`src/search/search-tokenizer.ts`)
@@ -667,7 +671,7 @@ graph TB
 - **Responsibility**: Lexical analysis of search queries
 - **Key Patterns**: Tokenization, pattern matching, property token detection
 - **Interface**: Token generation, lexical analysis, property token handling
-- **Case**: operator tokens (`OR`, `AND`) are matched case-sensitively by design; ordinary words like "or" remain searchable as text
+- **Case**: operator tokens (`OR`/`AND`) match case-insensitively (Obsidian-parity grammar, word-boundary anchored); the quoted forms "or"/"and" are the escape hatch for searching the literal words.
 
 **SearchSuggestions** (`src/search/search-suggestions.ts`)
 
@@ -724,7 +728,6 @@ graph TD
     UpdateCoordinator[TaskUpdateCoordinator]
     EventCoordinator[EventCoordinator]
     PropertySearchEngine[PropertySearchEngine]
-    ChangeTracker[ChangeTracker]
     RecurrenceCoordinator[RecurrenceCoordinator]
     SmartDateProcessor[SmartDateProcessor]
 end
@@ -816,7 +819,6 @@ end
     Main --> LifecycleManager
     Main --> EventCoordinator
     Main --> PropertySearchEngine
-    Main --> ChangeTracker
     Main --> RecurrenceCoordinator
     Main --> SmartDateProcessor
 
@@ -833,7 +835,6 @@ end
 
     UpdateCoordinator --> StateManager
     UpdateCoordinator --> TaskWriter
-    UpdateCoordinator --> ChangeTracker
     UpdateCoordinator --> RecurrenceCoordinator
 
     UIManager --> TaskListView
@@ -918,7 +919,7 @@ end
 
     %% Class styling for component types
     class Main,LifecycleManager pluginLayer
-    class StateManager,VaultScanner,UpdateCoordinator,EditorController,TaskWriter,EventCoordinator,PropertySearchEngine,TaskStateTransitionManager,ChangeTracker,RecurrenceCoordinator,SmartDateProcessor,SavedSearchMgr,ArchiveService serviceLayer
+    class StateManager,VaultScanner,UpdateCoordinator,EditorController,TaskWriter,EventCoordinator,PropertySearchEngine,TaskStateTransitionManager,RecurrenceCoordinator,SmartDateProcessor,SavedSearchMgr,ArchiveService serviceLayer
      class UIManager,TaskListView,ReaderFormatter,StatusBar,EditorKeywordMenu,StateMenuBuilder,EmbeddedProcessor,SearchOptionsDropdown,SearchSuggestionDropdown,DatePickerComp,SavedSearchDialogComp,TaskContextMenuComp,TaskDragDrop,TaskItemRendererComp,TaskListFilterComp,ChunkedRender,ElementCache,EmbeddedItemRenderer,EmbeddedListManager,EmbeddedEventHandler,ArchiveDialogComp uiLayer
     class TaskParser,OrgModeParser,CodeCommentParser,ParserRegistry,LanguageRegistry,DateParser,NaturalDateParser parserLayer
     class Search,SearchParser,SearchEvaluator,SearchTokenizer,SearchSuggestions searchLayer
@@ -933,7 +934,6 @@ sequenceDiagram
     participant User
     participant UI as UI Component
     participant Coordinator as TaskUpdateCoordinator
-    participant ChangeTrack as ChangeTracker
     participant RecurCoord as RecurrenceCoordinator
     participant StateMgr as TaskStateManager
     participant TaskWriter as TaskWriter
@@ -964,7 +964,7 @@ Coordinator->>TaskWriter: performFileWrite()
 TaskWriter->>Editor: editor.replaceRange() (if source mode)
 Editor-->>TaskWriter: Success
 TaskWriter-->>Coordinator: Success (with lineDelta)
-Coordinator->>StateMgr: finalizeTaskState()
+Coordinator->>Coordinator: finalizeTaskState()
 StateMgr->>Views: notifySubscribers()
 Note over Coordinator: For state updates only
 Coordinator->>Coordinator: performDirectEditorCheckboxUpdate()
@@ -976,14 +976,14 @@ alt Recurring task completed (originalNewState is completed)
 end
 
 Note over RecurCoord: Recurrence Update (after delay)
-RecurCoord->>RecurCoord: getFileContent() (from vault)
+RecurCoord->>RecurCoord: getFileContent() (editor buffer first)
 RecurCoord->>Coordinator: updateTaskRecurrence()
 Note over Coordinator: Updates dates and state atomically
 Coordinator->>TaskWriter: performFileWrite()
 TaskWriter->>Editor: editor.replaceRange() / vault.process()
 Editor-->>TaskWriter: Success
 TaskWriter-->>Coordinator: Success
-Coordinator->>StateMgr: finalizeTaskState()
+Coordinator->>Coordinator: finalizeTaskState()
 Coordinator->>VaultScan: addSkipIncrementalChange()
 Coordinator->>StateMgr: notifySubscribers()
 
@@ -995,16 +995,10 @@ VaultScan->>VaultScan: Check skipIncrementalChanges
 alt In Skip Set (within 5s)
     VaultScan->>VaultScan: Skip processing
 else Not in Skip Set
-    VaultScan->>ChangeTrack: isExpectedChange()
-    ChangeTrack->>VaultScan: Return expected status
-    alt Expected Change
-        VaultScan->>VaultScan: Skip processing
-    else Unexpected Change
-        VaultScan->>VaultScan: Re-parse affected file
-        VaultScan->>StateMgr: updateTasks()
-        StateMgr->>Views: notifySubscribers()
-        Views->>Views: Refresh with confirmed state
-    end
+    VaultScan->>VaultScan: Re-parse affected file
+    VaultScan->>StateMgr: updateTasks()
+    StateMgr->>Views: notifySubscribers()
+    Views->>Views: Refresh with confirmed state
 end
 ```
 
@@ -1065,27 +1059,21 @@ graph LR
         AND[AND Operation]
         OR[OR Operation]
         NOT[NOT Operation]
-        TEXT[Text Match]
-        TAG[Tag Match]
-        DATE[Date Range]
-        PRIORITY[Priority Filter]
-        STATE[State Filter]
-        PROPERTY[Property Filter]
-        PROPERTY_OR[Property OR Operation]
-        PROPERTY_COMP[Property Comparison]
+        TERM[Term Match]
+        PHRASE[Phrase Match]
+        PREFIX[prefix_filter]
+        RANGE[range_filter]
+        PROPERTY[property_filter]
     end
 
     Parser -.-> AND
     Parser -.-> OR
     Parser -.-> NOT
-    Parser -.-> TEXT
-    Parser -.-> TAG
-    Parser -.-> DATE
-    Parser -.-> PRIORITY
-    Parser -.-> STATE
+    Parser -.-> TERM
+    Parser -.-> PHRASE
+    Parser -.-> PREFIX
+    Parser -.-> RANGE
     Parser -.-> PROPERTY
-    Parser -.-> PROPERTY_OR
-    Parser -.-> PROPERTY_COMP
 
     classDef input fill:#e3f2fd
     classDef parser fill:#f3e5f5
@@ -1098,7 +1086,7 @@ graph LR
     class Tokenizer,Parser,Validator parser
     class Evaluator,FilterChain,SortEngine,PropertySearch evaluator
     class TaskSource,ViewUpdater,EmbeddedUpdater integration
-    class AND,OR,NOT,TEXT,TAG,DATE,PRIORITY,STATE,PROPERTY,PROPERTY_OR,PROPERTY_COMP ast
+    class AND,OR,NOT,TERM,PHRASE,PREFIX,RANGE,PROPERTY ast
     class SearchDropdown,SearchSuggestions ui
 ```
 
@@ -1111,6 +1099,20 @@ graph LR
 - **Immutable Updates**: State changes return new arrays, prevent mutation
 - **Optimistic Updates**: UI updates immediately, persists asynchronously
 
+#### Where the truth lives
+
+| Question                                | Authority                                                                               |
+| --------------------------------------- | --------------------------------------------------------------------------------------- |
+| What is the user seeing now?            | `TaskStateManager.getTasks()` (may be optimistic)                                       |
+| What is persisted?                      | `TaskStateManager.getCommittedTasks()`                                                  |
+| Is this file write ours?                | skip set + in-flight set in `VaultScanner`; write generation in `TaskUpdateCoordinator` |
+| Is a task blocked?                      | `TaskDependencyManager` snapshot, rebuilt from the committed task revision              |
+| Is a keyword active/completed/archived? | `KeywordManager` (recreated on settings change; holders receive the new instance)       |
+| Which parser owns a file?               | `ParserRegistry` by extension                                                           |
+
+The write-side invariants these authorities enforce are listed under
+[Write-pipeline invariants](#write-pipeline-invariants).
+
 ### 2. Event-Driven Architecture
 
 - **File Change Events**: `VaultScanner` monitors vault for changes
@@ -1122,8 +1124,8 @@ graph LR
 
 - **Inline State Skipping**: When completing a recurring task, TODOseq writes the final inactive state (e.g., TODO) directly instead of DONE. The `TaskUpdateCoordinator` tracks `originalNewState` to detect user's completion intent and schedules `RecurrenceCoordinator` for date advancement.
 - **Delayed Updates**: Recurring tasks use 50ms delay via `RecurrenceCoordinator` before advancing dates (scheduled by `TaskUpdateCoordinator`)
-- **Vault-Based Reads**: `RecurrenceCoordinator.getFileContent()` always reads from vault (not editor buffer) to ensure latest content
-- **File Write Consistency**: `TaskWriter.writeLines()` ensures all file writes are editor-aware
+- **Editor-Aware Reads**: `RecurrenceCoordinator.getFileContent()` prefers the live editor buffer and falls back to the vault — never read from disk over a user's unsaved edits
+- **File Write Consistency**: `TaskWriter` routes every write through the Editor API (active source-mode files) or a single `vault.process()` (everything else), so cursor, selection, and folds are preserved
 - **Atomic CLOSED Date**: For non-source mode, CLOSED date is handled atomically with task line update in a single `vault.process()` operation
 - **Line Delta Tracking**: Date update methods return `Task & { lineDelta?: number }` to allow `TaskUpdateCoordinator` to adjust subsequent task indices
 - **Recovery Processing**: `VaultScanner` identifies completed recurring tasks on vault reload and coordinates with `RecurrenceCoordinator` to prevent duplicate updates
@@ -1131,7 +1133,6 @@ graph LR
 - **Time Preservation**: Always writes day of week before time; supports quoted, indented, checkbox, and callout blocks
 - **First-Only Updates**: Only first SCHEDULED and first DEADLINE lines are updated; subsequent occurrences are ignored
 - **Race Condition Prevention**: Per-task locking in `TaskUpdateCoordinator` serializes rapid updates; per-file queueing ensures serialized writes; timestamp-based skip set in `VaultScanner` handles chained updates
-- **Change Tracking**: `ChangeTracker` uses cross-platform content hashing (not Node.js crypto) to track expected file changes
 
 ### 4. Plugin Architecture
 
@@ -1154,16 +1155,20 @@ graph LR
 
 - **Responsibility**: Utility class for evaluating property values in search queries, centralizing date parsing, comparison, and evaluation logic
 - **Key Patterns**: Static utility methods, date parsing, comparison operators
-- **Interface**: `parsePropertyValueAsDate()`, `parseDateForComparison()`, `compareDate()`, `evaluateDateComparison()`
-- **Date Formats**: YYYY-MM-DD, YYYY-MM, YYYY, relative dates (today, tomorrow, overdue), date ranges
+- **Interface**: `matchingKeys()`, `matchesPropertyValue()`, `matchesPropertyFilter()`, `parsePropertyValueAsDate()`, `parseDateForComparison()`, `compareDate()`, `evaluateDateComparison()`
+- **Date Formats**: YYYY-MM-DD, YYYY-MM, YYYY, relative dates (today, tomorrow, overdue), date ranges, ISO date-times (value side only: the date is used, the time is ignored)
 - **Used by**: SearchEvaluator, PropertySearchEngine
 
 **MobileUtils** (`src/utils/mobile-utils.ts`)
 
 - **Responsibility**: Mobile device detection utilities for distinguishing phones from tablets
-- **Key Patterns**: Viewport-based detection, platform check
+- **Key Patterns**: Platform-based device mode detection
 - **Interface**: `isPhoneDevice()`
-- **Logic**: Phone = `Platform.isMobile` AND viewport width ≤ 768px (TABLET_BREAKPOINT)
+- **Logic**: Phone = `Platform.isPhone` (Obsidian's device mode): true in mobile
+  apps with very limited screen space, false on tablets and desktop. Landscape
+  phones, folded/unfolded iPhone Duo widths, and live phone/tablet layout
+  switches are classified by the mode Obsidian reports, not a viewport-width
+  guess.
 - **Used by**: BaseDialog, DatePicker, TaskContextMenu
 
 **OrgPatterns** (`src/utils/org-patterns.ts`)
@@ -1251,16 +1256,15 @@ interface ITaskParser {
 The [`ParserRegistry`](src/parser/parser-registry.ts) manages multiple parsers and routes files to the appropriate parser based on file extension:
 
 - **Registration**: Parsers are registered with `registerParser(parser: ITaskParser)`
-- **Routing**: `getParserForFile(filePath)` returns the appropriate parser
+- **Routing**: `getParserForExtension(extension)` returns the appropriate parser
 - **Delegation**: `parseFile()` and `parseLine()` delegate to the correct parser
 
 ### Parser Lifecycle
 
-1. **Initialization**: VaultScanner creates KeywordManager and TaskParser internally during construction. TaskParser.create() receives KeywordManager as the first argument.
-2. **Settings Updates**: When settings change, VaultScanner creates a new KeywordManager and updates parsers via `updateConfig()`
+1. **Initialization**: `PluginLifecycleManager` creates the `ParserRegistry`, then registers `TaskParser` (and conditionally `OrgModeTaskParser` / `CodeCommentTaskParser` when their settings are enabled) via `registry.register(parser)`. `TaskParser.create()` receives KeywordManager as the first argument. `VaultScanner` is constructed with the fully configured registry.
+2. **Settings Updates**: When settings change, `VaultScanner.updateSettings()` creates a new KeywordManager and updates parsers via `updateConfig()`; `TodoTracker.replaceKeywordManager()` is the single sanctioned point that installs the new instance into every holder (state manager, update coordinator and its recurrence coordinator, task writer, archive service). `TodoTracker.recreateParser()` dynamically registers/unregisters the org-mode and code-comment parsers when their feature toggles change.
 3. **File Scanning**: `VaultScanner` uses `ParserRegistry` to parse files based on extension
-4. **Parser Registration**: Additional parsers (e.g., OrgModeTaskParser) are created with KeywordManager via `OrgModeTaskParser.create(keywordManager, app, coefficients)` and registered via `vaultScanner.registerParser()`
-5. **Parser Access**: Use `vaultScanner.getParser()` to access the shared parser instance
+4. **Parser Access**: Use `vaultScanner.getParser()` (markdown parser) or `vaultScanner.getParserRegistry()` to access registered parsers
 
 ### Supported Parsers
 
@@ -1281,6 +1285,18 @@ To add support for a new file format:
 2. Register the parser in `PluginLifecycleManager.registerParsers()`
 3. Add tests following the patterns in `tests/org-mode-parser.test.ts`
 
+## Task property drawers
+
+Structural rebuilds use one source-order sweep per file for Org checkbox ownership and a per-path first-word index for reader row lookup, so work scales with the entries in scope rather than parent × all-tasks or row × all-tasks cross products. `src/utils/task-structure.ts` builds a source-ordered parent, sibling-group and checkbox-ownership index in one bounded pass per file. Heading tasks own their section; indented tasks nest by effective indentation. `VaultScanner` publishes a parallel, memory-only `StructuralEntry[]` per path (`src/utils/task-structure-entries.ts`) with a monotonic `structureRevision`: non-task headings, dedented prose, keywordless checkbox rows and archived task lines. Blank lines are implicit (their absence preserves the group). The dependency manager rebuilds when either the task revision or the structure revision changes and consumes both; non-task headings and archived branches are barriers, and prose closure replaces the affected group key so later indentation cannot reconnect. Org checkbox scope is computed from published heading lines (current entry body only), while Markdown walks the task subtree. `ORDERED` and `NOBLOCKING` are local typed drawer properties with Org non-nil semantics; `NOBLOCKING` suppresses effective blocked status and its reasons but is not inherited and does not complete the task. Structure is never persisted and is rebuilt from the current source publication.
+
+`src/services/task-dependency-manager.ts` derives the dependency graph from the central task snapshot. It indexes IDs and file-scoped block anchors, resolves only local `BLOCKER` / `ARCHIVED_BLOCKER` source, and publishes immutable per-revision blocked keys plus typed reasons. Only direct prerequisites gate completion; SCCs are diagnostics and never override direct checks. Reads validate `TaskStateManager.getRevision()` synchronously, so silent updates, line shifts and replacement arrays cannot leave a stale blocked result. During a scan, incomplete tasks with dependencies report pending validation rather than a broken reference. The manager owns no persistent index and performs no writes; archived references are inactive until an exact target re-enters the permitted scanned set, at which point they participate immediately while 089 reconciles the source property.
+
+`src/utils/task-properties.ts` is the single bounded reader for Org-style `:PROPERTIES:` drawers. It returns ordered lexical entries with source spans, classifies only `ID`, `BLOCKER` and `ARCHIVED_BLOCKER`, and emits typed `TaskPropertyIssue` diagnostics for malformed drawers, malformed property entries, misplaced date or description metadata, duplicate keys, invalid IDs and invalid references. The Markdown and Org parsers attach the extracted values to `Task`; unknown properties remain source data and are never modeled, while reserved date and description names are diagnosed as misplaced metadata. `TaskWriter` uses the same scanner to mutate supported keys through its existing editor/vault serialization, while copy, move and migrate retain the entire bounded drawer as part of the task block. Dependency references share one format-aware lexer: whitespace-separated exact IDs, plus file-qualified `[[note#^anchor]]` tokens in Markdown; `previous-sibling` is a reserved relation token rather than an ID. Property inheritance and trigger execution are not part of this layer.
+
+`src/view/editor-extensions/property-drawer-fold.ts` registers a CodeMirror fold service for task-owned drawers. `src/utils/property-drawer-fold.ts` performs a bounded 60-line owner and drawer read, accepts only closed drawers with at least one property, and returns a range starting after the `:PROPERTIES:` line so the header remains visible while the entries and `:END:` fold. Fold state is editor-owned and is never written to the note or plugin data.
+
+`ReaderViewFormatter` turns a closed, non-empty, task-owned drawer into an in-place Reading-view disclosure. A separate icon-only button using Obsidian's native `collapse-icon` and `right-triangle` indicator is inserted before the `:PROPERTIES:` header; the header span remains visible, the button carries `aria-expanded`, and the entry and close spans plus their line breaks carry a drawer-scoped body attribute. The toggle only changes DOM `hidden` state. When the default-off `hideTaskPropertiesInReadingView` setting is enabled, every recognized task-owned block is marked hidden and no button is created, including empty, unclosed and otherwise-expanded blocks. This path also works when `formatTaskKeywords` is off. No editor path reads the setting, so the editor fold remains independent. Drawer state is never written to the note; enabling the setting saves only the preference through the normal settings path. Standalone and unsupported blocks remain unchanged.
+
 ## Data Models and Type System
 
 ### Core Task Interface
@@ -1291,9 +1307,10 @@ interface Task {
   line: number; // Line number in file
   rawText: string; // Original full line
   indent: string; // Leading whitespace
-  listMarker: string; // List marker (+ space)
+  listMarker: string; // List marker plus trailing space (e.g. "- ")
   footnoteMarker?: string; // Footnote marker
   text: string; // Task content (without keywords/priority)
+  description?: string; // DESCRIPTION: line text
   textDisplay?: string; // Lazy-computed markdown-stripped text for display
   state: string; // Current state (TODO, DOING, etc.)
   completed: boolean; // Completion status
@@ -1303,16 +1320,11 @@ interface Task {
   deadlineDate: Date | null;
   deadlineDateRepeat: DateRepeatInfo | null; // Repeat info for deadline date
   closedDate: Date | null; // Closed date (for completed tasks)
-
-  // Date repeat info (org-mode compatible repeating dates)
-  scheduledDateRepeat: DateRepeatInfo | null; // Repeat info for scheduled date
-  deadlineDateRepeat: DateRepeatInfo | null; // Repeat info for deadline date
+  startedDate: Date | null; // STARTED date (entry into an active state)
 
   // Warning periods
-  scheduledWarningPeriod: number | null; // Warning period for scheduled date
-  deadlineWarningPeriod: number | null; // Warning period for deadline date
-  scheduledFirstOnlyWarningPeriod: number | null; // First-only warning period for scheduled
-  deadlineFirstOnlyWarningPeriod: number | null; // First-only warning period for deadline
+  scheduledWarningPeriod: WarningPeriodInfo | null; // isFirstOnly marks --Nd syntax
+  deadlineWarningPeriod: WarningPeriodInfo | null;
   tail?: string; // Trailing characters
   urgency: number | null; // Calculated urgency score
   file?: TFile; // Obsidian file reference
@@ -1322,36 +1334,36 @@ interface Task {
   embedReference?: string;
   footnoteReference?: string;
   quoteNestingLevel?: number; // Number of nested quote levels (e.g., 1 for "> ", 2 for "> > ")
+  headingLevel?: number; // Heading level (1-6) for heading tasks
   subtaskCount: number; // Total number of subtasks (checkbox lines indented under this task)
   subtaskCompletedCount: number; // Number of completed subtasks
+  _lastUpdateTime?: number; // Timestamp of last TODOseq write (race prevention)
+  isTableTask?: boolean; // Parsed from a markdown table cell
+  tableCell?: { cellIndex: number }; // Position info for table cell tasks
 }
 ```
 
 ### Search Types and Interfaces
 
 ```typescript
-// Search query AST node types
-interface SearchNode {
+// Search query AST node types (src/search/search-types.ts)
+export interface SearchNode {
   type:
-    | 'AND'
-    | 'OR'
-    | 'NOT'
-    | 'TEXT'
-    | 'TAG'
-    | 'DATE'
-    | 'PRIORITY'
-    | 'STATE'
-    | 'PROPERTY';
+    | 'and'
+    | 'or'
+    | 'not'
+    | 'term'
+    | 'phrase'
+    | 'prefix_filter'
+    | 'range_filter'
+    | 'property_filter';
+  children?: SearchNode[]; // and/or/not operands
   value?: string;
-  left?: SearchNode;
-  right?: SearchNode;
-}
-
-// Property search configuration
-interface PropertySearchQuery {
-  key: string;
-  value: string;
-  caseSensitive: boolean;
+  field?: SearchPrefix | 'property'; // prefix_filter field (path, tag, state, scheduled, ...)
+  start?: string; // range_filter bounds
+  end?: string;
+  position?: number;
+  exact?: boolean; // value was originally quoted (exact match)
 }
 
 // Search sort methods
@@ -1360,6 +1372,7 @@ type SortMethod =
   | 'sortByScheduled'
   | 'sortByDeadline'
   | 'sortByClosedDate'
+  | 'sortByStarted'
   | 'sortByPriority'
   | 'sortByUrgency'
   | 'sortByKeyword';
@@ -1409,7 +1422,7 @@ The indicator uses monospace font and appears in both the main task list and emb
 - **Task interface** ([`src/types/task.ts`](src/types/task.ts)): Added `subtaskCount` and `subtaskCompletedCount` fields
 - **TaskParser** ([`src/parser/task-parser.ts`](src/parser/task-parser.ts)): Added `isSubtaskLine()` and `extractSubtasks()` methods
 - **TaskUtils** ([`src/utils/task-utils.ts`](src/utils/task-utils.ts)): Added `hasSubtasks()` and `getSubtaskDisplayText()` functions
-- **TaskRenderer** ([`src/view/task-list/task-renderer.ts`](src/view/task-list/task-renderer.ts)): Added `buildSubtaskIndicator()` method
+- **TaskItemRenderer** ([`src/view/task-list/task-item-renderer.ts`](src/view/task-list/task-item-renderer.ts)): `buildSubtaskIndicator()` method
 - **Embedded lists** ([`src/view/embedded-task-list/task-list-renderer.ts`](src/view/embedded-task-list/task-list-renderer.ts)): Added subtask indicator rendering
 
 ### 1. Language Support Extensions
@@ -1460,7 +1473,7 @@ The indicator uses monospace font and appears in both the main task list and emb
 ### For Developers
 
 1. **State Management**: Always use `TaskStateManager` for task data access
-2. **File Operations**: Use `TaskWriter` for atomic file updates
+2. **File Operations**: Use `TaskWriter` for task content and metadata writes. Inline editor-command edits, anchor relocation and reference repair are the documented exceptions; do not add a new one without updating this list.
 3. **Event Handling**: Subscribe to state changes via EventCoordinator, don't poll
 4. **Error Handling**: Implement proper error boundaries and recovery
 5. **Performance**: Use `yieldToEventLoop()` for long-running operations
@@ -1481,36 +1494,35 @@ The indicator uses monospace font and appears in both the main task list and emb
 2. **Parser Recreation**: When settings change, `VaultScanner.updateSettings()` updates all registered parsers via `parser.updateConfig()` without recreating them.
 3. **State Consistency**: Use `TaskUpdateCoordinator` for all state changes
 4. **Editor Operations**: Use `EditorController` for intent detection and `TaskWriter` for file operations
-5. **File Race Conditions**: Use `ChangeTracker` to track expected file changes with content hashing; use `RecurrenceCoordinator` for centralized recurrence management; use per-task locking in `TaskUpdateCoordinator` for rapid update handling
+5. **File Race Conditions**: Use `RecurrenceCoordinator` for centralized recurrence management; use per-task locking in `TaskUpdateCoordinator` for rapid update handling
 6. **Rapid Update Handling**: `TaskUpdateCoordinator` uses per-task locking (`pendingTaskUpdates` Map) to serialize rapid updates to the same task. Per-file queueing (`fileUpdateQueues` Map) ensures serialized writes to same file.
-7. **Editor/File Sync**: When reading file content for recurrence updates, use `RecurrenceCoordinator.getFileContent()` which always reads from vault to ensure latest content
+7. **Editor/File Sync**: `RecurrenceCoordinator.getFileContent()` prefers the live editor buffer and falls back to the vault — never read from disk over a user's unsaved edits
 8. **Skip Set Expiration**: The vault scanner's `skipIncrementalChanges` uses timestamp-based expiration (5 seconds) instead of setTimeout to handle chained rapid updates
-9. **Cross-Platform Hashing**: `ChangeTracker` uses a consistent hash function (not Node.js crypto) for cross-platform compatibility
-10. **Performance Testing**: Test with large vaults (1000+ files, 10000+ tasks)
-11. **Embedded Lists**: Use `TodoseqCodeBlockProcessor` with separate lifecycle from main plugin
-12. **Parser Registry**: All parsers are created and registered in `PluginLifecycleManager` before `VaultScanner` creation; `VaultScanner` receives fully configured `ParserRegistry` via constructor
-13. **Org-Mode Limitations**: Org-mode files support vault scanning only; editor styling is not supported
-14. **Property Search Initialization**: `PropertySearchEngine` initializes lazily - ensure to await `initialize()` before using
-15. **Event Debouncing**: `EventCoordinator` handles debouncing of file change events automatically
-16. **Property Cache Invalidation**: File changes automatically invalidate the property cache via EventCoordinator
-17. **Task List Performance**: TaskListView uses chunked rendering - avoid synchronous DOM updates for large task sets
-18. **Scroll Position Management**: TaskListView preserves scroll position - use anchor-based restoration for state changes
-19. **Search Debouncing**: SearchOptionsDropdown and SearchSuggestionDropdown use debounced updates - handle search history with care
-20. **Visibility Detection**: TaskListView detects panel visibility using ResizeObserver - refresh UI only when visible
-21. **Dropdown Coordination**: SearchOptionsDropdown and SearchSuggestionDropdown coordinate visibility - ensure proper cleanup
-22. **Keyword Sorting**: Keyword-based sorting requires configuration - use `buildKeywordSortConfig()` for setup
-23. **Keyword Classification**: Use `KeywordManager` for all keyword detection - do not check keywords directly in components
-24. **State Transitions**: Use `TaskStateTransitionManager` for state cycling - handles custom keywords and archived states correctly
-25. **KeywordManager Ownership**: Components should get KeywordManager from `vaultScanner.getKeywordManager()` rather than creating new instances
-26. **Parser Keyword Parameter**: TaskParser.create() and OrgModeTaskParser.create() require KeywordManager as first argument - never pass settings object
-27. **Default Keyword Methods**: Use `KeywordManager.getDefaultInactive()`, `getDefaultActive()`, `getDefaultCompleted()` to get default keywords for each group instead of accessing settings directly
-28. **Keyword Group Access**: Use `getKeywordsForGroup('groupName', settings)` for all keyword groups - do not use separate getInactiveKeywords()
-29. **Urgency Calculation**: task-urgency functions require keyword sets to be passed via UrgencyContext - no fallback defaults
-30. **Subtask Detection**: Subtasks are only detected when indented one level deeper than the parent task; deeper nesting is not supported
-31. **Mobile Async Context**: On mobile (Android/iPad), async contexts may be destroyed after UI elements close (command palette, menus). Avoid awaits before critical operations like optimistic updates. Use `taskStateManager.optimisticUpdate()` synchronously first, then `taskEditor.updateTaskState()` for async file writes.
-32. **Archive Target Validation**: ArchiveService validates mapping targets against the live archived keyword group — its KeywordManager reference is swapped by `recreateParser()`; do not cache managers across keyword edits
-33. **Simultaneous Mapping Writers**: settings tab and archive dialog both write `taskArchive.stateMappings` — dialog writes must use `mergeMappingRowsIntoStored()`; never replace the array wholesale
-34. **Archive Run Gating**: automatic runs fire only from `scanVault()`'s `scan-completed` event and are gated by `shouldAutoArchive()` (opt-in + days mode forced + not while a manual run is in flight)
+9. **Performance Testing**: Test with large vaults (1000+ files, 10000+ tasks)
+10. **Embedded Lists**: Use `TodoseqCodeBlockProcessor` with separate lifecycle from main plugin
+11. **Parser Registry**: All parsers are created and registered in `PluginLifecycleManager` before `VaultScanner` creation; `VaultScanner` receives fully configured `ParserRegistry` via constructor
+12. **Org-Mode Limitations**: Org-mode tasks are detected by vault scanning only and get no editor styling; state changes happen from the Task List (the headline keyword is rewritten in place)
+13. **Property Search Initialization**: `PropertySearchEngine` initializes lazily - ensure to await `initialize()` before using
+14. **Event Debouncing**: `EventCoordinator` handles debouncing of file change events automatically
+15. **Property Cache Invalidation**: File changes automatically invalidate the property cache via EventCoordinator
+16. **Task List Performance**: TaskListView uses chunked rendering - avoid synchronous DOM updates for large task sets
+17. **Scroll Position Management**: TaskListView preserves scroll position - use anchor-based restoration for state changes
+18. **Search Debouncing**: SearchOptionsDropdown and SearchSuggestionDropdown use debounced updates - handle search history with care
+19. **Visibility Detection**: TaskListView detects panel visibility using ResizeObserver - refresh UI only when visible
+20. **Dropdown Coordination**: SearchOptionsDropdown and SearchSuggestionDropdown coordinate visibility - ensure proper cleanup
+21. **Keyword Sorting**: Keyword-based sorting requires configuration - use `buildKeywordSortConfig()` for setup
+22. **Keyword Classification**: Use `KeywordManager` for all keyword detection - do not check keywords directly in components
+23. **State Transitions**: Use `TaskStateTransitionManager` for state cycling - handles custom keywords and archived states correctly
+24. **KeywordManager Ownership**: Components should get KeywordManager from `vaultScanner.getKeywordManager()` rather than creating new instances
+25. **Parser Keyword Parameter**: TaskParser.create() and OrgModeTaskParser.create() require KeywordManager as first argument - never pass settings object
+26. **Default Keyword Methods**: Use `KeywordManager.getDefaultInactive()`, `getDefaultActive()`, `getDefaultCompleted()` to get default keywords for each group instead of accessing settings directly
+27. **Keyword Group Access**: Use `getKeywordsForGroup('groupName', settings)` for all keyword groups - do not use separate getInactiveKeywords()
+28. **Urgency Calculation**: task-urgency functions require keyword sets to be passed via UrgencyContext - no fallback defaults
+29. **Subtask Detection**: Subtasks are only detected when indented one level deeper than the parent task; deeper nesting is not supported
+30. **Mobile Async Context**: On mobile (Android/iPad), async contexts may be destroyed after UI elements close (command palette, menus). Avoid awaits before critical operations like optimistic updates. Use `taskStateManager.optimisticUpdate()` synchronously first, then `taskEditor.updateTaskState()` for async file writes.
+31. **Archive Target Validation**: ArchiveService validates mapping targets against the live archived keyword group — its KeywordManager reference is swapped by `recreateParser()`; do not cache managers across keyword edits
+32. **Simultaneous Mapping Writers**: settings tab and archive dialog both write `taskArchive.stateMappings` — dialog writes must use `mergeMappingRowsIntoStored()`; never replace the array wholesale
+33. **Archive Run Gating**: automatic runs fire only from `scanVault()`'s `scan-completed` event and are gated by `shouldAutoArchive()` (opt-in + days mode forced + not while a manual run is in flight)
 
 ### Testing Architecture
 
@@ -1549,3 +1561,68 @@ The indicator uses monospace font and appears in both the main task list and emb
 6. **Editor Refresh**: Complex `requestMeasure()` + `dispatch()` + `setTimeout` sequence for decoration updates
 
 This architecture provides a robust, maintainable, and extensible foundation for task management while ensuring optimal performance and user experience through careful design patterns, performance optimizations, and a well-structured component hierarchy.
+
+## Task transfers
+
+Copy, move and migrate are owned by `TaskWriter.transferTask`. It reads the live editor buffer when a file is open, appends to the destination with an atomic vault write, and revalidates the source task identity immediately before changing it. A table cell task transfers as a plain task line; moving one clears only its cell. The panel, embedded list and drag-and-drop handler only resolve the destination and report the typed outcome — they never write task bytes.
+
+## Embedded render ownership
+
+Embedded task lists and dashboards register each render as a
+`MarkdownRenderChild` of the post-processor context, keyed by container id.
+Unloading the child removes the tracked instance and advances a per-instance
+generation, so a pending initial render or in-flight refresh becomes a no-op
+instead of painting a detached block. Refreshes carry the generation they
+started with and only the newest commits; debounce timers belong to the
+processor and are cleared by `cleanup()`. `refreshAllEmbeddedTaskLists` and
+`refreshAllDashboards` therefore touch only blocks that are still mounted.
+
+## Property index invalidation
+
+`PropertySearchEngine.processPendingUpdates` publishes one view notification after a drained, nonempty batch commits. The injected callback runs `refreshAllTaskListViews`, which refreshes the main list, embedded lists and dashboards. A disposed engine (after `destroy`) publishes nothing, and a throwing recipient is logged without stopping the batch.
+
+## Task source provenance
+
+`Task.sourceFormat` records which parser produced a task (`markdown`, `org`, `code-comment`; an absent value is treated as Markdown for older snapshots). `supportsTaskMetadata` is the single authority for whether TODOseq may write metadata lines: code comments cannot, so writers suppress automatic dates and make direct date actions no-ops while still returning the unchanged task. Org tasks emit new metadata as whitespace-indented lines below the headline, and the Org parser reads CLOSED/STARTED history back into the task.
+
+## Write-pipeline invariants
+
+Correct task writes rest on these invariants; each is enforced by the named mechanism, and `tests/write-pipeline-invariants.test.ts` pins them.
+
+1. **Single writer per file**: no two writes to one file run concurrently (`fileUpdateQueues`, task-update-coordinator.ts).
+2. **Single writer per task**: rapid updates to one task serialize on `pendingTaskUpdates`.
+3. **Optimistic UI never authorizes dependencies**: `getTasks()` may lead persisted truth, but dependency evaluation reads `getCommittedTasks()`.
+4. **A failed write never suppresses its own recovery**: recovery bypasses the failed write's skip marker, and publishes only if its generation still owns the file.
+5. **An older failure never overwrites newer intent**: publication is gated on `fileWriteGenerations.get(path) === generation`.
+6. **The skip set is time-bounded**: a plugin write suppresses incremental scanning for 5 s; after that the file event is processed normally.
+7. **Rows are shared, arrays are not**: `getTasks()`/`getCommittedTasks()` return new arrays whose element objects are shared and may be mutated in place for performance (`adjustLineIndices`, `optimisticUpdate`). Consumers must not retain them across a revision without re-reading.
+
+## Failed write recovery
+
+`TaskUpdateCoordinator` records a per-file write generation when a request is made and keeps the per-file queues serialized. When a write fails it asks `VaultScanner.reconcileFileAfterFailedWrite` for the file's persisted tasks; that path deliberately bypasses the skip marker the plugin wrote for the failed write, because the note is authoritative after a failure. The parsed snapshot is retained as the baseline for the next queued edit, while publication is skipped when a newer request for that file is already pending, so an older failure cannot overwrite newer optimistic intent.
+
+## Plugin teardown ownership
+
+Settings carry only persisted configuration; the Obsidian app and the services are runtime dependencies passed explicitly (search now receives `app` through its batch context instead of stashing it on settings). `PluginLifecycleManager.onunload` owns the update coordinator and destroys and clears it synchronously, before awaiting `EventCoordinator.destroy`, so its repeating cleanup timer and pending recurrence timeouts stop with the plugin. Component teardowns are registered in a `DisposalRegistry` in the exact order they must run, and `onunload` drains it: each disposable runs in registration order, a throwing teardown is logged and skipped, and a second drain is a no-op. `UIManager` records the exact capture-phase options it installs, clears their removal options with the same object shape, and tracks delayed editor setup in owned timer handles guarded by a disposal flag, so cleanup cancels setup instead of letting it reattach handlers.
+
+## Search grammar and validation
+
+The tokenizer treats adjacency as conjunction at `AND` binding power (80), above `OR` (60). Range lookahead is bounded to the current value token, so a later date range cannot consume an earlier prefix value; when an implicit conjunction has already grouped a date prefix, the range attaches to that last prefix filter. Top-level parsing requires every token to be consumed, and an unterminated quote raises `SearchError` instead of being skipped. `TaskListView` validates a nonblank query with `Search.getError` before filtering, so structural and closed-domain errors are displayed with no rows and are cleared on correction, while `Search.filterTasks` keeps its `SearchError` → `[]` facade for other callers.
+
+## Parsed subtask ancestry
+
+`TaskParser.extractSubtasks` records an inclusive `subtaskSpan` on a task when it counts checkbox children, in addition to the counts. `TaskStateManager` uses that parser-owned span plus checkbox and indentation qualification for both keyword-task and checkbox-only optimistic updates; it does not infer ancestry from indentation alone or invent it for snapshots without a span. `adjustLineIndices` shifts or removes span endpoints when metadata lines are inserted or deleted. Reparsing replaces the span along with the counts, so a later scan restores source truth.
+
+## Property filter resolution
+
+A parsed `property_filter` node owns a lossless `PropertyQueryDescriptor` (`key`, `kind`, `value`, `exact`, `keyExact`). The bulk path transports that descriptor to the engine from both `Search.filterTasks` and the dashboard window adapters; it does not rebuild it from a display string, which cannot distinguish `[type:""]` from `[type]` or `[type:"null"]` from `[type:null]`. Resolution identity is built by one helper from every descriptor field plus the effective case mode, encoded as length-prefixed parts, so separators and quoting cannot collide. Duplicate nodes resolve once per batch; distinct intent resolves separately. The legacy string adapter remains only for older string callers.
+
+## Module boundaries
+
+Runtime imports flow one way: `types`/`utils` → `parser`/`search` → `services` → `view`/`settings` → plugin root (`main.ts`, `plugin-lifecycle.ts`, `ui-manager.ts`). `import type` is erased, so type-only imports may point anywhere. `tests/module-boundaries.test.ts` enforces the direction as a ratchet: a new upward value import fails, an exception may only shrink, and the largest import cycle is capped at `MAX_SCC_SIZE = 5`.
+
+The only documented exceptions are three `EditorController` service→view imports (task context menu, date picker, reference repair notice), deferred to the runtime-ownership plan. The remaining 5-node service cycle (`task-writer`, `task-update-coordinator`, `task-state-manager`, `recurrence-coordinator`, `task-dependency-manager`) is accepted: those modules are mutually dependent by design and should be split by interfaces, not by more import moves.
+
+## Batch search context
+
+`Search.filterTasks` builds one per-pass context. State-group aliases (`state:active`, `state:waiting`, and so on) resolve once through `KeywordManager` into exact/lowercase sets, passed down through `filterTasksByNode`, `evaluateSync`, and `evaluateStateFilter`; rows only do set membership. The same context owns the `SearchTextCache` used for folded values and phrase patterns, so repeated query leaves, shared paths and repeated tags are folded once per pass. Per-row `Search.evaluate` creates a minimal context per call, and every batch rebuilds its context, so settings edits, custom keywords, renames and text edits are visible on the next pass without invalidation. `collectEngineResolutions` remains the separate batch seam for property-engine filters.

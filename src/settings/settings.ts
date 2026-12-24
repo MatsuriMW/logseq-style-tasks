@@ -4,11 +4,13 @@ import {
   Setting,
   Notice,
   DropdownComponent,
+  requireApiVersion,
+  type SettingControl,
   SettingDefinitionItem,
   SettingDefinitionGroup,
   SettingGroupItem,
 } from 'obsidian';
-import TodoTracker from '../main';
+import type TodoTracker from '../main';
 import { TaskParser } from '../parser/task-parser';
 import {
   parseKeywordInput,
@@ -43,19 +45,77 @@ interface KeywordFieldBinding {
   settingEl: HTMLElement;
 }
 
+/**
+ * The `stepper` control type, `Setting.addStepper`, and `StepperComponent`
+ * ship in Obsidian 1.16.2 but are missing from the pinned 1.16.0 typings.
+ * Keep these shapes local and minimal; delete them when the typings
+ * declare the real API.
+ */
+type StepperControl = {
+  type: 'stepper';
+  key: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue?: number;
+};
+
+type StepperComponentLike = {
+  setLimits(min: number, max: number, step: number): StepperComponentLike;
+  setValue(value: number): StepperComponentLike;
+  onChange(callback: (value: number) => unknown): StepperComponentLike;
+};
+
+type SettingWithStepper = Setting & {
+  addStepper?(callback: (stepper: StepperComponentLike) => unknown): Setting;
+};
+
+/**
+ * Numeric setting control: the 1.16.2 stepper when the running app supports
+ * it, otherwise the numeric input with the range-warning `validate` hook.
+ * The cast is only for the control type the 1.16.0 typings do not know.
+ */
+function numericControl(options: {
+  key: string;
+  min: number;
+  max: number;
+  defaultValue: number;
+}): SettingControl {
+  if (requireApiVersion('1.16.2')) {
+    const stepper: StepperControl = { type: 'stepper', step: 1, ...options };
+    return stepper as unknown as SettingControl;
+  }
+  return {
+    type: 'number',
+    ...options,
+    validate: () => undefined,
+  };
+}
+
 export class TodoTrackerSettingTab extends PluginSettingTab {
   plugin: TodoTracker;
   // Separate debounce timers for each keyword group input
   private keywordGroupDebounceTimers: Map<string, number> = new Map();
   private fileExtensionsDebounceTimer: number | null = null;
   private transitionValidationDebounceTimer: number | null = null;
-  private readonly KEYWORD_DEBOUNCE_MS = 500;
+  private readonly KEYWORD_DEBOUNCE_MS = 1500;
   private readonly FILE_EXTENSIONS_DEBOUNCE_MS = 500;
   private readonly TRANSITION_VALIDATION_DEBOUNCE_MS = 500;
   private readonly keywordFieldBindings = new Map<
     KeywordSettingKey,
     KeywordFieldBinding
   >();
+  /** Monotonic revision of keyword field edits, bumped on every change. */
+  private keywordEditRevision = 0;
+  /** Latest edit revision per field, including drafts not yet committed. */
+  private readonly keywordFieldRevisions = new Map<KeywordSettingKey, number>();
+  /** Revision each field's latest commit captured when it started. */
+  private readonly keywordCommitRevisions = new Map<
+    KeywordSettingKey,
+    number
+  >();
+  /** Latest guarded tab refresh; a newer commit or tab close supersedes it. */
+  private keywordRefreshRequest = 0;
   // Store dropdown components for default state settings to update when keywords change
   private defaultStateDropdowns: {
     inactive?: DropdownComponent;
@@ -87,6 +147,8 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     (value: unknown) => Promise<void> | void
   > = {
     formatTaskKeywords: () => this.plugin.updateTaskFormatting(),
+    hideTaskPropertiesInReadingView: () =>
+      this.plugin.refreshReaderViewFormatter(),
     includeCalloutBlocks: () => this.rescanAndRefresh(),
     includeCommentBlocks: () => this.rescanAndRefresh(),
     includeCodeBlocks: (value) => {
@@ -114,6 +176,8 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     defaultScheduledWarningPeriod: () => this.refreshViews(),
     skipScheduledWarningPeriodIfDeadline: () => this.refreshViews(),
     skipDeadlinePrewarningIfScheduled: () => this.refreshViews(),
+    enforceTaskHierarchyDependencies: () => this.refreshDependencySurfaces(),
+    enforceCheckboxDependencies: () => this.refreshDependencySurfaces(),
     migrateToTodayState: () => {
       this.plugin.embeddedTaskListProcessor?.updateSettings();
       return this.refreshViews();
@@ -177,10 +241,9 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
       return this.rescanAndRefresh();
     },
     useExtendedCheckboxStyles: async () => {
-      // Re-create parser to update KeywordManager with new settings
+      // Re-create parser to update KeywordManager with new settings; the
+      // replacement point installs it into every holder.
       await this.plugin.recreateParser();
-      // Update KeywordManager in TaskWriter with new settings
-      this.plugin.updateTaskWriterKeywordManager();
     },
   };
 
@@ -243,6 +306,12 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     return this.refreshAllTaskListViews();
   }
 
+  /** Structural gates change the graph without changing any task revision. */
+  private refreshDependencySurfaces(): void {
+    this.plugin.taskDependencyManager?.clearCache();
+    this.plugin.lifecycleManager?.scheduleDependencySurfaceRefresh();
+  }
+
   async setControlValue(key: string, value: unknown): Promise<void> {
     (this.plugin.settings as unknown as Record<string, unknown>)[key] = value;
     await this.sideEffectHandlers[key]?.(value);
@@ -274,76 +343,27 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     return [
       {
         name: 'Format task keywords',
-        desc: 'Highlight task keywords (todo, doing, etc.) in bold with accent color in the editor.',
+        desc: 'Show task keywords in bold with the accent color in the editor.',
+        aliases: ['highlight', 'color', 'bold'],
         control: { type: 'toggle', key: 'formatTaskKeywords' },
       },
       {
-        type: 'group',
-        heading: 'Task detection',
-        items: [
-          {
-            name: 'Include tasks inside quote and callout blocks',
-            desc: 'When enabled, include tasks inside quote and callout blocks (>, >[!info], >[!todo], etc.).',
-            control: { type: 'toggle', key: 'includeCalloutBlocks' },
-          },
-          {
-            name: 'Include tasks inside comments',
-            desc: 'When enabled, include tasks inside comments (%%).',
-            control: { type: 'toggle', key: 'includeCommentBlocks' },
-          },
-          {
-            name: 'Include tasks inside code blocks',
-            desc: 'When enabled, tasks inside fenced code blocks (``` or ~~~) will be included.',
-            control: { type: 'toggle', key: 'includeCodeBlocks' },
-          },
-          {
-            name: 'Enable language comment support',
-            desc: 'When enabled, tasks inside code blocks will be detected using language-specific comment patterns e.g. `// TODO`',
-            control: {
-              type: 'toggle',
-              key: 'languageCommentSupport',
-              disabled: () => !this.plugin.settings.includeCodeBlocks,
-            },
-          },
-        ],
+        name: 'Hide task properties in Reading view',
+        desc: "Hide TODOseq's task property lines in Reading view. The note and its properties are unchanged.",
+        aliases: ['properties', 'drawer', 'reading view'],
+        control: {
+          type: 'toggle',
+          key: 'hideTaskPropertiesInReadingView',
+        },
       },
       {
         type: 'group',
-        heading: 'Smart date recognition',
+        heading: 'Task list',
         items: [
-          {
-            name: 'Enable smart date recognition',
-            desc: 'Automatically convert natural language dates like "today", "tomorrow", "due next week".',
-            control: { type: 'toggle', key: 'enableSmartDateRecognition' },
-          },
-          {
-            name: 'Remove date keywords',
-            desc: 'Remove natural language text (e.g., "today", "tomorrow") after conversion to structured dates.',
-            control: {
-              type: 'toggle',
-              key: 'smartDateRemoveKeywords',
-              disabled: () => !this.plugin.settings.enableSmartDateRecognition,
-            },
-          },
-        ],
-      },
-      {
-        type: 'group',
-        heading: 'Task list search and filter',
-        items: [
-          {
-            name: 'Week starts on',
-            desc: 'Choose which day the week starts on for date filtering.',
-            control: {
-              type: 'dropdown',
-              key: 'weekStartsOn',
-              options: { Monday: 'Monday', Sunday: 'Sunday' },
-              defaultValue: 'Monday',
-            },
-          },
           {
             name: 'Completed tasks',
-            desc: 'Choose how completed items are shown in the task list.',
+            desc: 'How completed tasks appear in the task list.',
+            aliases: ['done', 'filter'],
             control: {
               type: 'dropdown',
               key: 'taskListViewMode',
@@ -357,7 +377,8 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Future dated tasks',
-            desc: 'Choose how tasks with future dates are displayed in the task list.',
+            desc: 'How tasks with future dates appear in the task list. Show upcoming uses Upcoming period below.',
+            aliases: ['upcoming', 'filter'],
             control: {
               type: 'dropdown',
               key: 'futureTaskSorting',
@@ -372,7 +393,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Task descriptions',
-            desc: 'Controls how task descriptions (description: lines) are displayed in the task list.',
+            desc: 'Show or hide `description:` lines in the task list.',
             control: {
               type: 'dropdown',
               key: 'taskDescriptionDisplay',
@@ -382,22 +403,18 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Upcoming period (days)',
-            desc: 'Tasks within this many days are shown as "upcoming" when using the show upcoming option.',
-            control: {
-              type: 'number',
+            desc: 'How many days ahead count as upcoming. Used when Future dated tasks is set to Show upcoming.',
+            aliases: ['days', 'window'],
+            control: numericControl({
               key: 'upcomingPeriod',
               min: 0,
               max: 30,
               defaultValue: 7,
-              // Accept every committed value: Obsidian's runtime shows the
-              // range warning for out-of-range commits and calls `validate` on
-              // valid ones to deterministically clear that warning.
-              validate: () => undefined,
-            },
+            }),
           },
           {
             name: 'Default sort method',
-            desc: 'Choose the default sort method for the task list.',
+            desc: 'The order the task list uses when it opens.',
             control: {
               type: 'dropdown',
               key: 'defaultSortMethod',
@@ -414,6 +431,62 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
               defaultValue: 'default',
             },
           },
+          {
+            name: 'Week starts on',
+            desc: 'The first day of the week for date filters and the dashboard heatmap.',
+            aliases: ['calendar', 'week'],
+            control: {
+              type: 'dropdown',
+              key: 'weekStartsOn',
+              options: { Monday: 'Monday', Sunday: 'Sunday' },
+              defaultValue: 'Monday',
+            },
+          },
+        ],
+      },
+      {
+        type: 'group',
+        heading: 'Task detection',
+        items: [
+          {
+            name: 'Include tasks inside quote and callout blocks',
+            desc: 'Treat tasks inside quotes and callouts (`>`, `> [!info]`) as tasks.',
+            control: { type: 'toggle', key: 'includeCalloutBlocks' },
+          },
+          {
+            name: 'Include tasks inside comments',
+            desc: 'Treat tasks inside `%%` comments as tasks.',
+            control: { type: 'toggle', key: 'includeCommentBlocks' },
+          },
+          {
+            name: 'Include tasks inside code blocks',
+            desc: 'Treat tasks inside fenced code blocks (backtick or tilde fences) as tasks.',
+            control: { type: 'toggle', key: 'includeCodeBlocks' },
+          },
+          {
+            name: 'Enable language comment support',
+            desc: "Detect TODO-style comments in code blocks using each language's comment syntax, for example `// TODO`. Requires Include tasks inside code blocks.",
+            control: {
+              type: 'toggle',
+              key: 'languageCommentSupport',
+              disabled: () => !this.plugin.settings.includeCodeBlocks,
+            },
+          },
+          {
+            name: 'Enable smart date recognition',
+            desc: 'Convert natural-language dates such as "today", "tomorrow" or "due next week" into structured dates.',
+            aliases: ['natural language', 'dates'],
+            control: { type: 'toggle', key: 'enableSmartDateRecognition' },
+          },
+          {
+            name: 'Remove date keywords',
+            desc: 'Remove the natural-language text after converting it to a structured date.',
+            control: {
+              type: 'toggle',
+              key: 'smartDateRemoveKeywords',
+              disabled: () => !this.plugin.settings.enableSmartDateRecognition,
+            },
+          },
         ],
       },
       {
@@ -422,13 +495,14 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         items: [
           {
             name: 'Inactive keywords',
-            desc: 'Keywords for tasks not yet started (e.g. FIXME, HACK). Built-in: TODO, LATER.',
+            desc: 'Comma-separated keywords for tasks that have not started. Built-in: TODO, LATER.',
+            aliases: ['todo', 'states'],
             render: (setting) => {
               this.configureKeywordGroupSetting(
                 setting,
                 'additionalInactiveKeywords',
                 'Inactive keywords',
-                'Keywords for tasks not yet started (e.g. FIXME, HACK). Built-in: TODO, LATER.',
+                'Comma-separated keywords for tasks that have not started. Built-in: TODO, LATER.',
                 this.plugin.settings.additionalInactiveKeywords,
               );
               // Run initial validation on open so existing warnings/errors are visible
@@ -448,60 +522,53 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Active keywords',
-            desc: 'Keywords for tasks currently being worked on (e.g. STARTED). Built-in: DOING, NOW, IN-PROGRESS.',
+            desc: 'Comma-separated keywords for tasks in progress. Built-in: DOING, NOW, IN-PROGRESS.',
+            aliases: ['doing', 'states'],
             render: (setting) =>
               this.configureKeywordGroupSetting(
                 setting,
                 'additionalActiveKeywords',
                 'Active keywords',
-                'Keywords for tasks currently being worked on (e.g. STARTED). Built-in: DOING, NOW, IN-PROGRESS.',
+                'Comma-separated keywords for tasks in progress. Built-in: DOING, NOW, IN-PROGRESS.',
                 this.plugin.settings.additionalActiveKeywords,
               ),
           },
           {
             name: 'Waiting keywords',
-            desc: 'Keywords for blocked or paused tasks (e.g. ON-HOLD). Built-in: WAIT, WAITING.',
+            desc: 'Comma-separated keywords for blocked or paused tasks. Built-in: WAIT, WAITING.',
+            aliases: ['blocked', 'states'],
             render: (setting) =>
               this.configureKeywordGroupSetting(
                 setting,
                 'additionalWaitingKeywords',
                 'Waiting keywords',
-                'Keywords for blocked or paused tasks (e.g. ON-HOLD). Built-in: WAIT, WAITING.',
+                'Comma-separated keywords for blocked or paused tasks. Built-in: WAIT, WAITING.',
                 this.plugin.settings.additionalWaitingKeywords,
               ),
           },
           {
             name: 'Completed keywords',
-            desc: 'Keywords for finished or abandoned tasks (e.g. NEVER). Built-in: DONE, CANCELLED, CANCELED.',
+            desc: 'Comma-separated keywords for finished or abandoned tasks. Built-in: DONE, CANCELLED, CANCELED.',
             render: (setting) =>
               this.configureKeywordGroupSetting(
                 setting,
                 'additionalCompletedKeywords',
                 'Completed keywords',
-                'Keywords for finished or abandoned tasks (e.g. NEVER). Built-in: DONE, CANCELLED, CANCELED.',
+                'Comma-separated keywords for finished or abandoned tasks. Built-in: DONE, CANCELLED, CANCELED.',
                 this.plugin.settings.additionalCompletedKeywords,
               ),
           },
           {
             name: 'Archived keywords',
-            desc: 'Keywords for archived tasks (e.g. OLD). These tasks are styled but NOT collected during vault scans. Built-in: ARCHIVED.',
+            desc: 'Comma-separated keywords for archived tasks. Archived tasks are styled but not collected during vault scans. Built-in: ARCHIVED.',
             render: (setting) =>
               this.configureKeywordGroupSetting(
                 setting,
                 'additionalArchivedKeywords',
                 'Archived keywords',
-                'Keywords for archived tasks (e.g. OLD). These tasks are styled but NOT collected during vault scans. Built-in: ARCHIVED.',
+                'Comma-separated keywords for archived tasks. Archived tasks are styled but not collected during vault scans. Built-in: ARCHIVED.',
                 this.plugin.settings.additionalArchivedKeywords,
               ),
-          },
-          {
-            name: 'Migrated state keyword',
-            desc: 'Keyword or text to set on the source task after migrating to daily note. Leave empty to disable.',
-            control: {
-              type: 'text',
-              key: 'migrateToTodayState',
-              placeholder: '(disabled)',
-            },
           },
         ],
       },
@@ -511,18 +578,19 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         items: [
           {
             name: 'State transitions',
-            desc: 'Define how states transition. Each line: STATE -> next_state. Use (a | b) to define multiple initial states.',
+            desc: 'One transition per line: `STATE -> next_state`. Use `(a | b)` for multiple starting states. Invalid lines are reported below the field.',
+            aliases: ['workflow', 'cycle', 'status'],
             render: (setting) => {
               this.transitionSettings.transitions = setting;
               setting
                 .setName('State transitions')
                 .setDesc(
-                  'Define how states transition. Each line: STATE -> next_state. Use (a | b) to define multiple initial states.',
+                  'One transition per line: `STATE -> next_state`. Use `(a | b)` for multiple starting states. Invalid lines are reported below the field.',
                 )
                 .addTextArea((textArea) => {
                   // Set the size of the textarea directly on the underlying element
                   textArea.inputEl.cols = 48;
-                  textArea.inputEl.rows = 4;
+                  textArea.inputEl.rows = 6;
                   textArea
                     .setValue(
                       this.plugin.settings.stateTransitions.transitionStatements.join(
@@ -567,13 +635,13 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Default inactive state',
-            desc: 'The default state for inactive tasks when no explicit transition is defined.',
+            desc: 'The state used for inactive tasks when no transition applies.',
             render: (setting) => {
               this.transitionSettings.inactive = setting;
               setting
                 .setName('Default inactive state')
                 .setDesc(
-                  'The default state for inactive tasks when no explicit transition is defined.',
+                  'The state used for inactive tasks when no transition applies.',
                 )
                 .addDropdown((dropdown) => {
                   this.defaultStateDropdowns.inactive = dropdown;
@@ -600,13 +668,13 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Default active state',
-            desc: 'The default state for active tasks when no explicit transition is defined.',
+            desc: 'The state used for active tasks when no transition applies.',
             render: (setting) => {
               this.transitionSettings.active = setting;
               setting
                 .setName('Default active state')
                 .setDesc(
-                  'The default state for active tasks when no explicit transition is defined.',
+                  'The state used for active tasks when no transition applies.',
                 )
                 .addDropdown((dropdown) => {
                   this.defaultStateDropdowns.active = dropdown;
@@ -632,13 +700,13 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Default completed state',
-            desc: 'The default state for completed tasks when no explicit transition is defined.',
+            desc: 'The state used for completed tasks when no transition applies.',
             render: (setting) => {
               this.transitionSettings.completed = setting;
               setting
                 .setName('Default completed state')
                 .setDesc(
-                  'The default state for completed tasks when no explicit transition is defined.',
+                  'The state used for completed tasks when no transition applies.',
                 )
                 .addDropdown((dropdown) => {
                   this.defaultStateDropdowns.completed = dropdown;
@@ -667,50 +735,104 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
             },
           },
           {
+            name: 'Track started date',
+            desc: 'Add a STARTED date when a task enters an active state.',
+            control: { type: 'toggle', key: 'trackStartedDate' },
+          },
+          {
+            name: 'Started date records',
+            desc: 'Record the first activation or the most recent one. Only applies when Track started date is on.',
+            control: {
+              type: 'dropdown',
+              key: 'startedDateMode',
+              options: {
+                first: 'First activation',
+                last: 'Most recent activation',
+              },
+              defaultValue: 'first',
+              disabled: () => !this.plugin.settings.trackStartedDate,
+            },
+          },
+          {
             name: 'Track closed date',
-            desc: 'Add closed: timestamp when tasks are marked as completed.',
+            desc: 'Add a CLOSED date when a task is completed.',
             control: { type: 'toggle', key: 'trackClosedDate' },
           },
           {
-            name: 'Track started date',
-            desc: 'Add started: timestamp when tasks first enter an active state. Written once and never removed automatically.',
-            control: { type: 'toggle', key: 'trackStartedDate' },
+            name: 'Migrated state keyword',
+            desc: "Text to set on the source task after migrating it to today's note. Leave empty to disable.",
+            control: {
+              type: 'text',
+              key: 'migrateToTodayState',
+              placeholder: '(disabled)',
+            },
           },
         ],
       },
       ...buildLogseqStyleGroups(this.plugin, () => this.update()),
-      this.buildAutoArchiveGroup(),
       {
         type: 'group',
-        heading: 'Warning period',
+        heading: 'Task dependencies',
+        items: [
+          {
+            name: 'Enforce blocked tasks',
+            desc: 'Block completing a task while a blocker is incomplete or unresolved. Use Complete anyway to override.',
+            aliases: ['blocked', 'blocker', 'dependencies'],
+            control: { type: 'toggle', key: 'enforceBlockedTasks' },
+          },
+          {
+            name: 'Respect parent and ordered task dependencies',
+            desc: 'An incomplete child blocks its parent, and an ORDERED task blocks later siblings. Explicit blockers always apply.',
+            aliases: ['parent', 'ordered', 'blocked'],
+            control: {
+              type: 'toggle',
+              key: 'enforceTaskHierarchyDependencies',
+            },
+          },
+          {
+            name: 'Require checkboxes to be complete',
+            desc: 'An unchecked descendant checkbox blocks its parent. Independent of parent and ORDERED dependencies.',
+            aliases: ['checkbox', 'blocked'],
+            control: {
+              type: 'toggle',
+              key: 'enforceCheckboxDependencies',
+            },
+          },
+          {
+            name: 'Show task issues',
+            desc: 'Use the Show task issues command to review blockers and other task problems in the task list.',
+          },
+        ],
+      },
+      {
+        type: 'group',
+        heading: 'Warning periods',
         items: [
           {
             name: 'Deadline advance notice (days)',
-            desc: 'Tasks appear this many days before their deadline. Set to 0 to disable.',
-            control: {
-              type: 'number',
+            desc: 'Show tasks this many days before their deadline. 0 disables the advance notice.',
+            aliases: ['warning', 'notice'],
+            control: numericControl({
               key: 'defaultDeadlineWarningPeriod',
               min: 0,
               max: 30,
               defaultValue: 0,
-              validate: () => undefined,
-            },
+            }),
           },
           {
             name: 'Scheduled delay (days)',
-            desc: 'Tasks appear this many days after their scheduled date. Set to 0 to disable.',
-            control: {
-              type: 'number',
+            desc: 'Show tasks this many days after their scheduled date. 0 disables the delay.',
+            aliases: ['warning', 'delay'],
+            control: numericControl({
               key: 'defaultScheduledWarningPeriod',
               min: 0,
               max: 30,
               defaultValue: 0,
-              validate: () => undefined,
-            },
+            }),
           },
           {
             name: 'Ignore scheduled delay when deadline is set',
-            desc: 'If a task has both a scheduled date and a deadline, the scheduled delay is ignored.',
+            desc: 'When a task has both dates, ignore the scheduled delay.',
             control: {
               type: 'toggle',
               key: 'skipScheduledWarningPeriodIfDeadline',
@@ -718,7 +840,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
           {
             name: 'Ignore deadline advance notice when scheduled is set',
-            desc: 'If a task has both a scheduled date and a deadline, the deadline advance notice is ignored.',
+            desc: 'When a task has both dates, ignore the deadline advance notice.',
             control: {
               type: 'toggle',
               key: 'skipDeadlinePrewarningIfScheduled',
@@ -726,32 +848,35 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           },
         ],
       },
+      this.buildAutoArchiveGroup(),
       {
         type: 'group',
-        heading: '⚠︎ Experimental features',
+        heading: 'Experimental',
         items: [
           {
             name: 'Experimental features',
             render: (setting) => {
               setting.setDesc(
-                'Experimental features may be changed significantly or removed entirely in future versions.',
+                'These features may change significantly or be removed in future versions.',
               );
               hideSettingNameAndControl(setting);
             },
           },
           {
             name: 'Detect org-mode files',
-            desc: 'When enabled, scans for .org files in vault and detects tasks using org-mode syntax.',
+            desc: 'Treat .org files as notes and detect tasks written in Org mode syntax.',
+            aliases: ['org', 'extension'],
             control: { type: 'toggle', key: 'detectOrgModeFiles' },
           },
           {
             name: 'Scan code files for comments',
-            desc: 'When enabled, scans code files (.js, .ts, .py, .rb, .java, .rs, .go, .c, .cpp, .cs, .swift, .kt, .sh, .YAML, .yml, .toml, .SQL, .ini, .r, .dockerfile, .ps1) for todo-style comments and detects them as tasks. Supports multi-line comments and skips keywords inside string literals.',
+            desc: 'Detect tasks in TODO-style comments in code files, for example `// TODO` in .js or .ts. See the documentation for the supported file types.',
+            aliases: ['code', 'comments', 'todo'],
             control: { type: 'toggle', key: 'scanCodeFiles' },
           },
           {
             name: 'Use extended Markdown checkbox styles',
-            desc: 'When enabled, uses themed checkbox styles ([/], [-]) for active and cancelled tasks.',
+            desc: 'Use themed checkbox styles for active (`[/]`) and cancelled (`[-]`) tasks.',
             control: { type: 'toggle', key: 'useExtendedCheckboxStyles' },
           },
         ],
@@ -781,7 +906,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
       items: [
         {
           name: 'Enable automatic archiving',
-          desc: 'When enabled, tasks whose closed date is older than the threshold below are moved to their mapped archived state every time the vault is scanned (including at startup). Off by default.',
+          desc: 'Archive tasks whose closed date is older than the threshold on every vault scan, including startup. Off by default.',
           render: (setting) => {
             setting.addToggle((toggle) => {
               toggle.setValue(archive().autoArchiveEnabled).onChange(
@@ -795,8 +920,25 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         },
         {
           name: 'Archive threshold (days)',
-          desc: 'Tasks closed at least this many days ago match. Drives automatic runs and the dialog default.',
+          desc: 'Tasks closed at least this many days ago are archived. Drives automatic runs and the dialog default.',
           render: (setting) => {
+            const stepperSetting = setting as SettingWithStepper;
+            if (requireApiVersion('1.16.2') && stepperSetting.addStepper) {
+              stepperSetting.addStepper((stepper) => {
+                stepper
+                  .setLimits(1, 3650, 1)
+                  .setValue(archive().criterionDays)
+                  .onChange((value) => {
+                    const parsed = Math.trunc(value);
+                    if (parsed >= 1 && parsed <= 3650) {
+                      void persist(() => {
+                        archive().criterionDays = parsed;
+                      });
+                    }
+                  });
+              });
+              return;
+            }
             setting.addText((text) => {
               text.inputEl.type = 'number';
               text.inputEl.min = '1';
@@ -820,7 +962,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         ...this.buildArchiveMappingItems(persist),
         {
           name: 'Preview and archive',
-          desc: 'Open the archive dialog to preview matching tasks, exclude specific ones, and run the archive now. Tasks without a closed date are never archived.',
+          desc: 'Open the archive dialog to preview matching tasks, exclude some, and archive now. Tasks without a closed date are never archived.',
           render: (setting) => {
             setting.addButton((button) =>
               button
@@ -861,7 +1003,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         return {
           name: `${source} \u2192`,
           desc: targetInvalid
-            ? `Target "${target}" is not a valid archived keyword. Add it under Archived keywords (General) or pick another.`
+            ? `Target "${target}" is not a valid archived keyword. Add it under Archived keywords or pick another.`
             : `Archive ${source} tasks as ${target}.`,
           render: (setting: Setting) => {
             // Mobile layout hook: Obsidian's phone rules only stack setting
@@ -908,7 +1050,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
                     const nowInvalid = !archivedKeywords.includes(value);
                     setting.setDesc(
                       nowInvalid
-                        ? `Target "${value}" is not a valid archived keyword. Add it under Archived keywords (General) or pick another.`
+                        ? `Target "${value}" is not a valid archived keyword. Add it under Archived keywords or pick another.`
                         : `Archive ${source} tasks as ${value}.`,
                     );
                   }),
@@ -932,6 +1074,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
    * restoration for that case (acceptable degradation per plan).
    */
   private async refreshPreservingEditingState(): Promise<void> {
+    const request = this.keywordRefreshRequest;
     const active =
       typeof activeDocument !== 'undefined'
         ? activeDocument.activeElement
@@ -961,6 +1104,9 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     await new Promise<void>((resolve) => {
       window.setTimeout(() => resolve(), 0);
     });
+
+    // A later commit or a closed tab superseded this rebuild while waiting.
+    if (request !== this.keywordRefreshRequest) return;
 
     if (focusedBinding && caret) {
       const fresh = Array.from(this.keywordFieldBindings.values()).find(
@@ -1064,10 +1210,15 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     setting.setName(name).setDesc(description);
 
     setting.addText((text) => {
+      text.inputEl.setAttribute('aria-label', name);
       text
         .setValue(formatKeywordsForInput(currentValue))
-        .setPlaceholder('KEYWORD')
+        .setPlaceholder('Comma-separated keywords')
         .onChange((value) => {
+          this.keywordFieldRevisions.set(
+            settingKey,
+            ++this.keywordEditRevision,
+          );
           this.keywordFieldBindings.set(settingKey, {
             settingKey,
             inputEl: text.inputEl,
@@ -1084,81 +1235,14 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
             }
           }
 
-          // Clear any pending debounce timer for this specific group
-          const existingTimer = this.keywordGroupDebounceTimers.get(settingKey);
-          if (existingTimer) {
-            window.clearTimeout(existingTimer);
-          }
-
-          // Debounce the expensive operations
-          const newTimer = window.setTimeout(() => {
-            void (async () => {
-              // Clear the timer from the map when it executes
-              this.keywordGroupDebounceTimers.delete(settingKey);
-
-              // Parse and validate all keyword fields so all groups get updated warnings/errors
-              const parsedBySetting = this.parseKeywordInputsFromUI();
-              const regexValidation =
-                this.validateKeywordRegexForAllGroups(parsedBySetting);
-              const groupsForValidation = this.toGroupKeywordInput(
-                regexValidation.validBySetting,
-              );
-              const keywordValidation =
-                validateKeywordGroupsDetailed(groupsForValidation);
-
-              this.renderKeywordValidationState(
-                regexValidation.errorsByGroup,
-                keywordValidation.errors,
-                keywordValidation.warnings,
-              );
-
-              // Persist parsed values that pass regex safety. KeywordManager handles
-              // semantic validation for duplicates/group placement conflicts.
-              for (const [key, values] of Object.entries(
-                regexValidation.validBySetting,
-              )) {
-                this.plugin.settings[key as KeywordSettingKey] = values;
-              }
-              await this.plugin.saveSettings();
-
-              // Update default state dropdowns when keywords change
-              await this.updateDefaultStateDropdowns();
-
-              // Re-validate transition settings when keywords change
-              this.validateTransitionSettings();
-
-              // Recreate parser and rescan
-              try {
-                await this.plugin.recreateParser();
-                await this.plugin.scanVault();
-                await this.refreshAllTaskListViews();
-                this.plugin.refreshVisibleEditorDecorations();
-                this.plugin.refreshReaderViewFormatter();
-              } catch (parseError) {
-                console.error(
-                  'Failed to recreate parser with keywords:',
-                  parseError,
-                );
-              }
-
-              // Keyword sets changed → the archive mapping rows (derived at
-              // render time) are stale. Re-render the tab once, guarded to
-              // preserve focus/caret/scroll (plan 014 Step 2). Runs after
-              // recreateParser so plugin.keywordManager is already fresh.
-              try {
-                await this.refreshPreservingEditingState();
-              } catch (refreshError) {
-                console.debug(
-                  'TODOseq: archive mapping refresh skipped:',
-                  refreshError,
-                );
-              }
-            })();
-          }, this.KEYWORD_DEBOUNCE_MS);
-
-          // Store the timer in the map
-          this.keywordGroupDebounceTimers.set(settingKey, newTimer);
+          this.scheduleKeywordCommit(settingKey);
         });
+
+      // Commit immediately when the field loses focus so the user never
+      // waits out the debounce after finishing an edit.
+      text.inputEl.addEventListener('blur', () => {
+        this.flushKeywordCommit(settingKey);
+      });
 
       this.keywordFieldBindings.set(settingKey, {
         settingKey,
@@ -1166,6 +1250,134 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         settingEl: setting.settingEl,
       });
     });
+  }
+
+  /**
+   * Debounce keyword commits for a longer idle period so typing a keyword
+   * (including spaces and commas) does not trigger cleanup or a vault rescan.
+   */
+  private scheduleKeywordCommit(settingKey: KeywordSettingKey): void {
+    const existingTimer = this.keywordGroupDebounceTimers.get(settingKey);
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+    }
+
+    const newTimer = window.setTimeout(() => {
+      void this.commitKeywordSettings(settingKey);
+    }, this.KEYWORD_DEBOUNCE_MS);
+
+    this.keywordGroupDebounceTimers.set(settingKey, newTimer);
+  }
+
+  /**
+   * Commit a pending keyword edit immediately (called when the field loses
+   * focus). Does nothing when no edit is pending.
+   */
+  private flushKeywordCommit(settingKey: KeywordSettingKey): void {
+    const existingTimer = this.keywordGroupDebounceTimers.get(settingKey);
+    if (!existingTimer) {
+      return;
+    }
+    window.clearTimeout(existingTimer);
+    this.keywordGroupDebounceTimers.delete(settingKey);
+    void this.commitKeywordSettings(settingKey);
+  }
+
+  /**
+   * Parse, validate, persist and apply all keyword fields, then rescan the
+   * vault and refresh open views. Runs after the idle debounce or on blur.
+   */
+  private async commitKeywordSettings(
+    settingKey: KeywordSettingKey,
+  ): Promise<void> {
+    // Clear the timer from the map when it executes
+    this.keywordGroupDebounceTimers.delete(settingKey);
+    const refreshRequest = ++this.keywordRefreshRequest;
+    this.keywordCommitRevisions.set(
+      settingKey,
+      this.keywordFieldRevisions.get(settingKey) ?? 0,
+    );
+
+    // Parse and validate all keyword fields so all groups get updated warnings/errors
+    const parsedBySetting = this.parseKeywordInputsFromUI();
+    const regexValidation =
+      this.validateKeywordRegexForAllGroups(parsedBySetting);
+    const groupsForValidation = this.toGroupKeywordInput(
+      regexValidation.validBySetting,
+    );
+    const keywordValidation =
+      validateKeywordGroupsDetailed(groupsForValidation);
+
+    this.renderKeywordValidationState(
+      regexValidation.errorsByGroup,
+      keywordValidation.errors,
+      keywordValidation.warnings,
+    );
+
+    // Persist parsed values that pass regex safety. KeywordManager handles
+    // semantic validation for duplicates/group placement conflicts. A field
+    // with a newer uncommitted draft is saved by its own commit, never early
+    // as part of this one.
+    for (const [key, values] of Object.entries(
+      regexValidation.validBySetting,
+    )) {
+      if (this.hasNewerKeywordDraft(key as KeywordSettingKey)) continue;
+      this.plugin.settings[key as KeywordSettingKey] = values;
+    }
+    await this.plugin.saveSettings();
+
+    // Update default state dropdowns when keywords change
+    await this.updateDefaultStateDropdowns();
+
+    // Re-validate transition settings when keywords change
+    this.validateTransitionSettings();
+
+    // Recreate parser and rescan
+    try {
+      await this.plugin.recreateParser();
+      await this.plugin.scanVault();
+      await this.refreshAllTaskListViews();
+      this.plugin.refreshVisibleEditorDecorations();
+      this.plugin.refreshReaderViewFormatter();
+    } catch (parseError) {
+      console.error('Failed to recreate parser with keywords:', parseError);
+    }
+
+    // Keyword sets changed → the archive mapping rows (derived at
+    // render time) are stale. Re-render the tab once, guarded to
+    // preserve focus/caret/scroll (plan 014 Step 2). Runs after
+    // recreateParser so plugin.keywordManager is already fresh. A newer
+    // draft or a later commit owns the refresh, so this one must not
+    // rebuild over it.
+    if (
+      refreshRequest === this.keywordRefreshRequest &&
+      !this.hasNewerKeywordDrafts()
+    ) {
+      try {
+        await this.refreshPreservingEditingState();
+      } catch (refreshError) {
+        console.debug(
+          'TODOseq: archive mapping refresh skipped:',
+          refreshError,
+        );
+      }
+    }
+  }
+
+  /** True when the field holds edits newer than its latest commit. */
+  private hasNewerKeywordDraft(settingKey: KeywordSettingKey): boolean {
+    return (
+      (this.keywordFieldRevisions.get(settingKey) ?? 0) >
+      (this.keywordCommitRevisions.get(settingKey) ?? 0)
+    );
+  }
+
+  /** True when any field holds a draft a later commit still owns. */
+  private hasNewerKeywordDrafts(): boolean {
+    for (const settingKey of this.keywordFieldRevisions.keys()) {
+      if (this.hasNewerKeywordDraft(settingKey)) return true;
+    }
+    return false;
   }
 
   private parseKeywordInputsFromUI(): Record<KeywordSettingKey, string[]> {
@@ -1579,5 +1791,14 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     if (textArea) {
       textArea.classList.add('todoseq-invalid-input');
     }
+  }
+
+  /**
+   * Invalidate pending UI refresh work when the settings tab closes. Saves
+   * already in flight still complete; only the DOM rebuild is dropped.
+   */
+  override hide(): void {
+    this.keywordRefreshRequest++;
+    super.hide();
   }
 }

@@ -1,3 +1,4 @@
+import { Notice } from 'obsidian';
 import { EditorController } from '../src/services/editor-controller';
 import { TaskParser } from '../src/parser/task-parser';
 import { TodoTrackerSettings } from '../src/settings/settings-types';
@@ -5,8 +6,42 @@ import {
   createBaseSettings,
   createTestKeywordManager,
   createBaseTask,
+  emulateEditorReplaceRange,
 } from './helpers/test-helper';
-import { isDailyNotesPluginEnabledSync } from '../src/utils/daily-note-utils';
+import {
+  isDailyNotesPluginEnabledSync,
+  getTodayDailyNote,
+  isTaskOnTodayDailyNote,
+} from '../src/utils/daily-note-utils';
+import { showReferenceRepairNotice } from '../src/view/components/reference-repair-notice';
+
+type MockDatePickerCallbacks = {
+  onDateSelected: (
+    date: Date | null,
+    repeat: unknown,
+    mode: 'scheduled' | 'deadline',
+    warningPeriod?: unknown,
+  ) => void;
+};
+const mockDatePickerCallbacks: MockDatePickerCallbacks[] = [];
+const mockDatePickerShows: unknown[][] = [];
+
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  Notice: jest.fn(),
+}));
+
+jest.mock('../src/view/components/date-picker-menu', () => ({
+  DatePicker: jest.fn().mockImplementation((callbacks) => {
+    mockDatePickerCallbacks.push(callbacks);
+    return {
+      show: jest.fn().mockImplementation((...args: unknown[]) => {
+        mockDatePickerShows.push(args);
+        return Promise.resolve();
+      }),
+    };
+  }),
+}));
 
 jest.mock('../src/utils/daily-note-utils', () => ({
   ...jest.requireActual('../src/utils/daily-note-utils'),
@@ -15,8 +50,15 @@ jest.mock('../src/utils/daily-note-utils', () => ({
   isTaskOnTodayDailyNote: jest.fn(),
 }));
 
+jest.mock('../src/view/components/reference-repair-notice', () => ({
+  showReferenceRepairNotice: jest.fn(),
+}));
+
 const mockIsDailyNotesPluginEnabledSync =
   isDailyNotesPluginEnabledSync as jest.Mock;
+const mockGetTodayDailyNote = getTodayDailyNote as jest.Mock;
+const mockIsTaskOnTodayDailyNote = isTaskOnTodayDailyNote as jest.Mock;
+const mockShowReferenceRepairNotice = showReferenceRepairNotice as jest.Mock;
 
 describe('Editor Controller - Operations (copy, move, migrate, context menu)', () => {
   let editorController: EditorController;
@@ -27,6 +69,9 @@ describe('Editor Controller - Operations (copy, move, migrate, context menu)', (
   let keywordManager: ReturnType<typeof createTestKeywordManager>;
 
   beforeEach(() => {
+    (Notice as unknown as jest.Mock).mockClear();
+    mockDatePickerCallbacks.length = 0;
+    mockDatePickerShows.length = 0;
     settings = createBaseSettings({
       languageCommentSupport: false,
       additionalInactiveKeywords: [],
@@ -56,6 +101,7 @@ describe('Editor Controller - Operations (copy, move, migrate, context menu)', (
       taskEditor: {
         updateTaskState: jest.fn().mockResolvedValue({}),
         updateTaskPriority: jest.fn().mockResolvedValue({}),
+        transferTask: jest.fn().mockResolvedValue({ status: 'success' }),
       },
       taskStateManager: {
         findTaskByPathAndLine: jest.fn().mockReturnValue(null),
@@ -626,6 +672,262 @@ describe('Editor Controller - Operations (copy, move, migrate, context menu)', (
 
       expect(result).toBe(true);
     });
+
+    it('reports a returned failure from a table date update', async () => {
+      mockEditor.getLine = () => '| TODO task<br>SCHEDULED: <2026-03-10 Tue> |';
+      mockEditor.getCursor = () => ({ line: 0, ch: 5 });
+      mockView.file = { path: 'test.md' };
+      mockView.editor = {
+        cm: { coordsAtPos: jest.fn().mockReturnValue({ left: 0, top: 0 }) },
+      };
+      mockPlugin.taskUpdateCoordinator.updateTask.mockResolvedValueOnce({
+        status: 'failed',
+        reason: 'Could not verify the task row before writing.',
+      });
+
+      const result = editorController.handleOpenScheduledDatePickerAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      const callbacks = mockDatePickerCallbacks.at(-1);
+      expect(callbacks).toBeDefined();
+      callbacks!.onDateSelected(new Date(2026, 2, 11), null, 'scheduled');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(Notice).toHaveBeenCalledTimes(1);
+      expect(Notice).toHaveBeenCalledWith(
+        'Could not verify the task row before writing.',
+      );
+    });
+
+    it('keeps a table warning period when the date picker opens and submits', async () => {
+      mockEditor.getLine = () =>
+        '| TODO task<br>SCHEDULED: <2026-03-10 Tue +1d -3d> |';
+      mockEditor.getCursor = () => ({ line: 0, ch: 5 });
+      mockView.file = { path: 'test.md' };
+      mockView.editor = {
+        cm: { coordsAtPos: jest.fn().mockReturnValue({ left: 0, top: 0 }) },
+      };
+
+      const result = editorController.handleOpenScheduledDatePickerAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      expect(mockDatePickerShows.at(-1)?.[4]).toEqual({
+        value: 3,
+        unit: 'd',
+        isFirstOnly: false,
+      });
+
+      const warning = { value: 2, unit: 'd', isFirstOnly: false };
+      mockDatePickerCallbacks
+        .at(-1)!
+        .onDateSelected(new Date(2026, 2, 11), null, 'scheduled', warning);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(mockPlugin.taskUpdateCoordinator.updateTask).toHaveBeenCalledWith(
+        expect.objectContaining({ newWarningPeriod: warning }),
+      );
+    });
+
+    it('keeps a warning period when the cursor date picker opens and submits', async () => {
+      mockEditor.getLine = () => 'TODO task';
+      mockEditor.getCursor = () => ({ line: 0, ch: 0 });
+      mockView.file = { path: 'test.md' };
+      mockView.editor = {
+        cm: { coordsAtPos: jest.fn().mockReturnValue({ left: 0, top: 0 }) },
+      };
+      const warning = { value: 3, unit: 'd', isFirstOnly: false };
+      mockPlugin.taskStateManager.findTaskByPathAndLine.mockReturnValueOnce({
+        scheduledDate: new Date(2026, 2, 10),
+        scheduledDateRepeat: null,
+        scheduledWarningPeriod: warning,
+      });
+
+      const result = editorController.handleOpenScheduledDatePickerAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      expect(mockDatePickerShows.at(-1)?.[4]).toEqual(warning);
+
+      const chosen = { value: 2, unit: 'd', isFirstOnly: true };
+      mockDatePickerCallbacks
+        .at(-1)!
+        .onDateSelected(new Date(2026, 2, 11), null, 'scheduled', chosen);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(mockPlugin.taskUpdateCoordinator.updateTask).toHaveBeenCalledWith(
+        expect.objectContaining({ newWarningPeriod: chosen }),
+      );
+    });
+  });
+
+  describe('anchor preservation in editor metadata inserts', () => {
+    const makeEditableLines = (
+      initial: string[],
+    ): { lines: string[]; editor: any } => {
+      const lines = [...initial];
+      const editor = {
+        lineCount: () => lines.length,
+        getLine: (index: number) => lines[index] ?? '',
+        replaceRange: (text: string, from: any, to: any) =>
+          emulateEditorReplaceRange(lines, text, from, to),
+        getCursor: () => ({ line: 0, ch: 0 }),
+        setCursor: jest.fn(),
+        setSelection: jest.fn(),
+      };
+      return { lines, editor };
+    };
+
+    it('moves a task-line anchor onto a newly inserted date line', () => {
+      const { lines, editor } = makeEditableLines([
+        '- [ ] TODO Test task ^legacy',
+      ]);
+
+      const result = editorController['handleAddDateAtLine'](
+        false,
+        0,
+        editor,
+        mockView as any,
+        'SCHEDULED',
+      );
+
+      expect(result).toBe(true);
+      expect(lines[0]).toBe('- [ ] TODO Test task');
+      expect(lines[1]).toMatch(/^ {2}SCHEDULED: <\d{4}-\d{2}-\d{2}> \^legacy$/);
+    });
+
+    it('moves a task-line anchor below an inserted DESCRIPTION line', () => {
+      const { lines, editor } = makeEditableLines([
+        '- [ ] TODO Test task ^legacy',
+      ]);
+
+      const result = editorController['handleAddDescriptionAtLine'](
+        false,
+        0,
+        editor,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      expect(lines[0]).toBe('- [ ] TODO Test task');
+      expect(lines[1]).toBe('  DESCRIPTION: ^legacy');
+      expect(editor.setCursor).toHaveBeenLastCalledWith({
+        line: 1,
+        ch: '  DESCRIPTION: '.length,
+      });
+    });
+  });
+
+  describe('Add description ownership and cursor placement', () => {
+    const makeEditableLines = (
+      initial: string[],
+    ): { lines: string[]; editor: any } => {
+      const lines = [...initial];
+      const editor = {
+        lineCount: () => lines.length,
+        getLine: (index: number) => lines[index] ?? '',
+        replaceRange: jest.fn((text: string, from: any, to: any) =>
+          emulateEditorReplaceRange(lines, text, from, to),
+        ),
+        getCursor: () => ({ line: 0, ch: 0 }),
+        setCursor: jest.fn(),
+        setSelection: jest.fn(),
+      };
+      return { lines, editor };
+    };
+
+    it.each([
+      [
+        'an unquoted task with a nested quoted description',
+        ['> - [ ] TODO Test task', '> > DESCRIPTION: Nested desc'],
+      ],
+      [
+        'an unquoted task with a quoted description',
+        ['- [ ] TODO Test task', '> DESCRIPTION: Quoted desc'],
+      ],
+      [
+        'a quoted task with an unquoted description',
+        ['> - [ ] TODO Test task', 'DESCRIPTION: Plain desc'],
+      ],
+      [
+        'a normal unquoted control',
+        ['- [ ] TODO Test task', 'DESCRIPTION: Normal desc'],
+      ],
+    ])('reuses %s without writing', (_name, initial) => {
+      const { lines, editor } = makeEditableLines(initial);
+
+      const result = editorController['handleAddDescriptionAtLine'](
+        false,
+        0,
+        editor,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      expect(editor.replaceRange).not.toHaveBeenCalled();
+      expect(lines).toEqual(initial);
+      expect(editor.setCursor).toHaveBeenLastCalledWith({
+        line: 1,
+        ch: initial[1].length,
+      });
+    });
+
+    it('finds an existing description beyond the old ten-line window', () => {
+      const initial = [
+        '- [ ] TODO Test task',
+        ...Array(10).fill(''),
+        'DESCRIPTION: Far away',
+      ];
+      const { lines, editor } = makeEditableLines(initial);
+
+      const result = editorController['handleAddDescriptionAtLine'](
+        false,
+        0,
+        editor,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      expect(editor.replaceRange).not.toHaveBeenCalled();
+      expect(lines).toEqual(initial);
+      expect(editor.setCursor).toHaveBeenLastCalledWith({
+        line: 11,
+        ch: initial[11].length,
+      });
+    });
+
+    it('leaves a legacy task anchor alone when an owned description exists', () => {
+      const initial = [
+        '- [ ] TODO Test task ^legacy',
+        'DESCRIPTION: ^descanchor',
+      ];
+      const { lines, editor } = makeEditableLines(initial);
+
+      const result = editorController['handleAddDescriptionAtLine'](
+        false,
+        0,
+        editor,
+        mockView as any,
+      );
+
+      expect(result).toBe(true);
+      expect(editor.replaceRange).not.toHaveBeenCalled();
+      expect(lines).toEqual(initial);
+      expect(editor.setCursor).toHaveBeenLastCalledWith({
+        line: 1,
+        ch: 'DESCRIPTION: '.length,
+      });
+    });
   });
 
   describe('handleAddDateAtLine', () => {
@@ -988,10 +1290,25 @@ describe('Editor Controller - Operations (copy, move, migrate, context menu)', (
 
       expect(spy).toHaveBeenCalledWith(false, 0, mockEditor, mockView);
     });
+
+    it('propagates availability from handleUpdateTaskCycleStateAtLine', () => {
+      const spy = jest
+        .spyOn(editorController, 'handleUpdateTaskCycleStateAtLine' as any)
+        .mockReturnValue(false);
+
+      const result = editorController.handleCycleTaskStateAtCursor(
+        true,
+        mockEditor as any,
+        mockView as any,
+      );
+
+      expect(result).toBe(false);
+      expect(spy).toHaveBeenCalledWith(true, 0, mockEditor, mockView);
+    });
   });
 
   describe('handleToggleTaskStateAtCursor', () => {
-    it('should return true', () => {
+    it('should return true on a task line', () => {
       const result = editorController.handleToggleTaskStateAtCursor(
         false,
         mockEditor as any,
@@ -1013,6 +1330,28 @@ describe('Editor Controller - Operations (copy, move, migrate, context menu)', (
         mockView as any,
       );
 
+      expect(spy).toHaveBeenCalledWith(false, 0, mockEditor, mockView);
+    });
+
+    it('propagates false from handleUpdateTaskStateAtLine on non-task lines', () => {
+      const spy = jest
+        .spyOn(editorController, 'handleUpdateTaskStateAtLine' as any)
+        .mockReturnValue(false);
+
+      const checking = editorController.handleToggleTaskStateAtCursor(
+        true,
+        mockEditor as any,
+        mockView as any,
+      );
+      const executing = editorController.handleToggleTaskStateAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+
+      expect(checking).toBe(false);
+      expect(executing).toBe(false);
+      expect(spy).toHaveBeenCalledWith(true, 0, mockEditor, mockView);
       expect(spy).toHaveBeenCalledWith(false, 0, mockEditor, mockView);
     });
   });
@@ -1153,5 +1492,252 @@ describe('Editor Controller - Operations (copy, move, migrate, context menu)', (
       );
       expect(result).toBe(true);
     });
+  });
+
+  describe('transfer to today via TaskWriter.transferTask', () => {
+    const mockTodayNote = {
+      path: 'daily/2026-12-20.md',
+      basename: '2026-12-20',
+    };
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    beforeEach(() => {
+      mockIsDailyNotesPluginEnabledSync.mockReturnValue(true);
+      mockGetTodayDailyNote.mockClear();
+      mockIsTaskOnTodayDailyNote.mockClear();
+      mockShowReferenceRepairNotice.mockClear();
+      mockGetTodayDailyNote.mockResolvedValue(mockTodayNote);
+      mockIsTaskOnTodayDailyNote.mockReturnValue(false);
+      settings.migrateToTodayState = 'DONE';
+      mockEditor.setValue = jest.fn();
+      mockPlugin.app.vault = {
+        read: jest.fn().mockResolvedValue('Existing daily note.\n'),
+        modify: jest.fn().mockResolvedValue(undefined),
+        process: jest.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    afterEach(() => {
+      mockIsDailyNotesPluginEnabledSync.mockReturnValue(false);
+    });
+
+    const getTransferMock = (): jest.Mock =>
+      mockPlugin.taskEditor.transferTask as jest.Mock;
+
+    it('copies to today through transferTask without vault.modify', async () => {
+      const result = editorController.handleCopyTaskToTodayAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+      expect(result).toBe(true);
+
+      await flush();
+
+      expect(mockGetTodayDailyNote).toHaveBeenCalledWith(mockPlugin.app);
+      expect(mockIsTaskOnTodayDailyNote).toHaveBeenCalled();
+      const transferTask = getTransferMock();
+      expect(transferTask).toHaveBeenCalledTimes(1);
+      expect(transferTask).toHaveBeenCalledWith(
+        expect.objectContaining({ line: 0, path: 'test.md' }),
+        mockTodayNote,
+        'copy',
+      );
+      expect(Notice).toHaveBeenCalledWith('Task copied to today daily note');
+      expect(mockPlugin.app.vault.modify).not.toHaveBeenCalled();
+      expect(mockPlugin.app.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('moves to today through transferTask without the deletion loop or setValue', async () => {
+      const result = editorController.handleMoveTaskToTodayAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+      expect(result).toBe(true);
+
+      await flush();
+
+      const transferTask = getTransferMock();
+      expect(transferTask).toHaveBeenCalledTimes(1);
+      expect(transferTask).toHaveBeenCalledWith(
+        expect.objectContaining({ line: 0, path: 'test.md' }),
+        mockTodayNote,
+        'move',
+      );
+      expect(Notice).toHaveBeenCalledWith('Task moved to today daily note');
+      expect(mockEditor.replaceRange).not.toHaveBeenCalled();
+      expect(mockEditor.setValue).not.toHaveBeenCalled();
+      expect(mockPlugin.app.vault.modify).not.toHaveBeenCalled();
+    });
+
+    it('migrates to today through transferTask without setValue', async () => {
+      const result = editorController.handleMigrateTaskToTodayAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+      expect(result).toBe(true);
+
+      await flush();
+
+      const transferTask = getTransferMock();
+      expect(transferTask).toHaveBeenCalledTimes(1);
+      expect(transferTask).toHaveBeenCalledWith(
+        expect.objectContaining({ line: 0, path: 'test.md' }),
+        mockTodayNote,
+        'migrate',
+      );
+      expect(Notice).toHaveBeenCalledWith('Task migrated to today daily note');
+      expect(mockEditor.setValue).not.toHaveBeenCalled();
+      expect(mockPlugin.app.vault.modify).not.toHaveBeenCalled();
+    });
+
+    it('does not transfer when the task is already on the today note', async () => {
+      mockIsTaskOnTodayDailyNote.mockReturnValue(true);
+
+      const result = editorController.handleCopyTaskToTodayAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+      expect(result).toBe(true);
+
+      await flush();
+
+      const transferTask = getTransferMock();
+      expect(transferTask).not.toHaveBeenCalled();
+      expect(Notice).toHaveBeenCalledWith(
+        'Task is already on today daily note',
+      );
+      expect(mockPlugin.app.vault.modify).not.toHaveBeenCalled();
+    });
+
+    it('cleans the slash command before transfer and re-parses the cleaned line', async () => {
+      const lines = ['TODO Test task text /high'];
+      const slashEditor: any = {
+        getLine: (index: number) => lines[index] ?? '',
+        lineCount: () => lines.length,
+        getCursor: () => ({ line: 0, ch: 24 }),
+        getValue: () => lines.join('\n'),
+        replaceRange: jest.fn((text: string, from: any, to: any) =>
+          emulateEditorReplaceRange(lines, text, from, to),
+        ),
+        setValue: jest.fn(),
+        setCursor: jest.fn(),
+        setSelection: jest.fn(),
+      };
+
+      const result = editorController.handleCopyTaskToTodayAtCursor(
+        false,
+        slashEditor,
+        mockView as any,
+      );
+      expect(result).toBe(true);
+
+      await flush();
+
+      const transferTask = getTransferMock();
+      expect(transferTask).toHaveBeenCalledTimes(1);
+      expect(slashEditor.replaceRange.mock.invocationCallOrder[0]).toBeLessThan(
+        transferTask.mock.invocationCallOrder[0],
+      );
+
+      expect(slashEditor.getLine(0)).toBe('TODO Test task text');
+      const passedTask = transferTask.mock.calls[0][0];
+      expect(passedTask.line).toBe(0);
+      expect(passedTask.path).toBe('test.md');
+      expect(passedTask.text).not.toContain('/high');
+      expect(passedTask.text).toContain('Test task text');
+      expect(transferTask).toHaveBeenCalledWith(
+        expect.objectContaining({ line: 0 }),
+        mockTodayNote,
+        'copy',
+      );
+    });
+
+    it('maps a destination-failed result to the per-action failure notice', async () => {
+      const transferTask = getTransferMock();
+      transferTask.mockResolvedValueOnce({
+        status: 'destination-failed',
+        reason: 'write failed',
+      });
+
+      editorController.handleCopyTaskToTodayAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+      await flush();
+
+      expect(transferTask).toHaveBeenCalledTimes(1);
+      expect(Notice).toHaveBeenCalledWith('Failed to copy task to today');
+    });
+
+    it('routes a partial-references result through the shared repair notice', async () => {
+      const transferTask = getTransferMock();
+      transferTask.mockResolvedValueOnce({
+        status: 'partial-references',
+        referenceRepairs: [
+          { failed: ['link-a', 'link-b'] },
+          { failed: ['link-c'] },
+        ],
+        unreadablePaths: ['notes/missing.md'],
+      });
+
+      editorController.handleMoveTaskToTodayAtCursor(
+        false,
+        mockEditor as any,
+        mockView as any,
+      );
+      await flush();
+
+      expect(transferTask).toHaveBeenCalledWith(
+        expect.any(Object),
+        mockTodayNote,
+        'move',
+      );
+      expect(mockShowReferenceRepairNotice).toHaveBeenCalledTimes(1);
+      const repairCall = mockShowReferenceRepairNotice.mock.calls[0];
+      expect(repairCall[0]).toBe(mockPlugin.taskEditor);
+      expect(repairCall[1]).toBe(3);
+      expect(repairCall[2]).toEqual(['notes/missing.md']);
+      expect(repairCall[3]).toBeFalsy();
+      expect(Notice).not.toHaveBeenCalledWith('Task moved to today daily note');
+    });
+
+    it.each([
+      [
+        'already-there',
+        { status: 'already-there' },
+        'Task is already on today daily note',
+      ],
+      [
+        'stale-source',
+        { status: 'stale-source', reason: 'stale' },
+        'Task has changed; please try again',
+      ],
+      [
+        'partial',
+        { status: 'partial', reason: 'partial' },
+        'Task copied, but the original could not be updated',
+      ],
+    ])(
+      'maps the %s transfer result to its notice',
+      async (_label, result, expectedNotice) => {
+        const transferTask = getTransferMock();
+        transferTask.mockResolvedValueOnce(result);
+
+        editorController.handleCopyTaskToTodayAtCursor(
+          false,
+          mockEditor as any,
+          mockView as any,
+        );
+        await flush();
+
+        expect(transferTask).toHaveBeenCalledTimes(1);
+        expect(Notice).toHaveBeenCalledWith(expectedNotice);
+      },
+    );
   });
 });

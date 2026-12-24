@@ -1,15 +1,21 @@
 # Command Palette
 
-TODOseq provides several commands that can be accessed through Obsidian's Command Palette. These commands allow you to interact with the plugin without using the mouse or opening settings.
+TODOseq adds the commands below to Obsidian's Command Palette. Each can also be given a hotkey.
 
 ## Available Commands
 
 - TODOseq: Show task list
+- TODOseq: Show task issues
 - TODOseq: Open task list in new tab
 - TODOseq: Rescan vault
+- TODOseq: Retry failed task reference repairs
 - TODOseq: Archive completed tasks
 - TODOseq: Undo last archive run
 - TODOseq: Toggle task state _(editor only)_
+- TODOseq: Complete anyway (blocked task) _(editor only)_
+- TODOseq: Copy task ID _(editor only)_
+- TODOseq: Copy task anchor _(editor only)_
+- TODOseq: Add copied link as blocker _(editor only)_
 - TODOseq: Cycle task state _(editor only)_
 - TODOseq: Copy task to today _(editor only)_
 - TODOseq: Move task to today _(editor only)_
@@ -24,19 +30,42 @@ TODOseq provides several commands that can be accessed through Obsidian's Comman
 - TODOseq: Open scheduled date picker _(editor only)_
 - TODOseq: Open deadline date picker _(editor only)_
 
+### Search aliases
+
+Commands also match extra search terms in the Command Palette and in
+Hotkeys search; the aliases are never displayed. For example, "tasks" or
+"todo" finds Show task list, "reindex" finds Rescan vault, "due" finds
+Add deadline date, and "cleanup" finds Archive completed tasks. Aliases
+require Obsidian 1.16.2 or later; on earlier versions commands match their
+names only.
+
 ### Show task list
 
 Opens the TODOseq Task List view. By default, Task List view is opened in the right sidebar.
 
+### Show task issues
+
+Opens the Task List and reveals its Issues panel. Each row names a problem found while building the dependency index and links to its source task; select a row to jump to that task.
+
+The same panel opens from the **Issues** count in the Task List toolbar. Diagnostics are session-local and update as the index rebuilds. See [Task Dependencies](task-dependencies.md#completion-enforcement-and-task-actions).
+
 ### Open task list in new tab
 
-Opens the TODOseq Task List view in a new tab in the main workspace area. This is useful when you want to view the task list alongside your notes, rather than in a side panel.
+Opens the Task List in a new main-area tab, so it can sit beside your notes.
 
 ### Rescan vault
 
-Manually triggers a full vault scan to update the task list with the latest changes.
+Runs a full vault scan.
 
-A full rescan is not typically required, unless the vault level setting for Excluded files has been updated. General file changes (create, modify, delete) trigger automatic incremental updates.
+A rescan is only needed after changing the vault-level Excluded files setting; creating, editing and deleting files update the list automatically.
+
+### Retry failed task reference repairs
+
+Retries the reference links that a copy, move or migrate could not rewrite, without repeating the transfer itself. The notice reports how many links were repaired, or how many still could not be updated.
+
+**Availability**: Only while repairs are pending for the current session.
+
+See [Moving and copying tasks](task-dependencies.md#moving-and-copying-tasks) for when a link repair can fail.
 
 ### Archive completed tasks
 
@@ -58,7 +87,33 @@ Toggle the state of the task at the current cursor position in the Markdown edit
 - `LATER` → `NOW` → `DONE`
 - `DONE` → `TODO` (cycles back)
 
-**Default Shortcut**: `Ctrl + Enter`
+**Default Shortcut**: none. TODOseq binds no hotkey by default; add your own in **Settings → Hotkeys**.
+
+### Complete anyway (blocked task)
+
+Completes the task at the cursor even though a dependency still blocks it, moving it to its next completed or archived state. This is the command-palette form of **Complete anyway** in the task context menu.
+
+**Availability**: Only when the cursor is on an incomplete task that is currently blocked.
+
+See [Completion enforcement and task actions](task-dependencies.md#completion-enforcement-and-task-actions).
+
+### Copy task ID
+
+Copies the ID of the task at the cursor, creating and saving one first when the task has none. This is the command-palette form of **Copy ID** in the task context menu.
+
+**Availability**: Only when the cursor is on a task.
+
+### Copy task anchor
+
+Copies a file-qualified block-anchor link for the task at the cursor, creating and saving the anchor first when needed. Available for Markdown task lines only. This is the command-palette form of **Copy anchor** in the task context menu.
+
+**Availability**: Only when the cursor is on a task. Non-Markdown tasks report that anchors are Markdown-only.
+
+### Add copied link as blocker
+
+Adds the ID or block-anchor link on the clipboard as a blocker of the task at the cursor. The clipboard must hold exactly one reference that resolves to exactly one collected task. This is the command-palette form of **Add copied link as blocker** in the task context menu.
+
+**Availability**: Only when the cursor is on a task and the dependency coordinator is ready.
 
 ### Cycle task state
 
@@ -82,15 +137,15 @@ After using the command:
 
 ### Copy task to today
 
-Copy the task at the current cursor position to today's daily note while keeping the original task in place. This command requires the Daily Notes core plugin to be enabled.
+Copy the task at the current cursor position to today's daily note while keeping the original task in place. This command requires an enabled daily-note provider (the Daily Notes core plugin, or Periodic Notes' daily note). When no provider is enabled the command is unavailable and no note is created.
 
 ### Move task to today
 
-Move the task at the current cursor position to today's daily note, removing it from its original location. This command requires the Daily Notes core plugin to be enabled.
+Move the task at the current cursor position to today's daily note, removing it from its original location. This command requires an enabled daily-note provider (the Daily Notes core plugin, or Periodic Notes' daily note). When no provider is enabled the command is unavailable and no note is created.
 
 ### Migrate task to today
 
-Copy the task at the current cursor position to today's daily note and update the original task with a custom state keyword. The keyword used is configured in settings (see [Migrated state keyword](settings.md#migrated-state-keyword)). This command requires both the Daily Notes core plugin to be enabled and a migrated state keyword to be configured.
+Copy the task at the current cursor position to today's daily note and update the original task with a custom state keyword. The keyword used is configured in settings (see [Migrated state keyword](settings.md#migrated-state-keyword)). This command requires an enabled daily-note provider (Daily Notes or Periodic Notes' daily note) and a configured migrated state keyword.
 
 ### Add scheduled date
 
@@ -112,7 +167,7 @@ DEADLINE: <2026-01-16>
 
 ### Add description
 
-Add a description line to the task at the current cursor position. If the task already has a description, the cursor moves to the end of the existing description text for editing.
+Add a description line to the task at the current cursor position. If the task already has a description, the cursor moves to the end of the existing description text for editing. An existing description is reused whether it is unquoted at any indentation or quoted at any blockquote depth with `>` in the first column, so the command does not add a duplicate line.
 
 ```txt
 TODO example task

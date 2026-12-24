@@ -2,7 +2,7 @@
 	"id": "logseq-style-tasks",
 	"name": "Logseq Style Tasks",
 	"version": "1.0.0",
-	"minAppVersion": "1.13.0",
+	"minAppVersion": "1.16.0",
 	"description": "Keyword tasks for Logseq-style journals: todos: blocks, priority shorthand, keyword cycle groups with their own hotkeys, animated keyword icons and task sounds. A fork of TODOseq.",
 	"author": "MatsuriMW",
 	"authorUrl": "https://github.com/MatsuriMW",
