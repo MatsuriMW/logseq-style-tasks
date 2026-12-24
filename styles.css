@@ -812,6 +812,14 @@
   opacity: 0.8;
 }
 
+/* Agent Deck AI records (lines carrying 🤖) already state their outcome through
+   the keyword and timing, so completed ones are not struck through. */
+:is(.markdown-preview-view, .cm-editor)
+  .todoseq-agent-record
+  :is(.todoseq-completed-keyword, .todoseq-completed-task-text) {
+  text-decoration: none;
+}
+
 /* Archived task styling - muted/dimmed appearance without strikethrough */
 /* Works for both built-in (ARCHIVED) and custom archived keywords */
 :is(.markdown-preview-view, .cm-editor) .todoseq-archived-keyword {

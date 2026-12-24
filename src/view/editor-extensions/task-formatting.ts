@@ -29,6 +29,10 @@ import {
 } from '../../utils/settings-utils';
 import { KeywordManager } from '../../utils/keyword-manager';
 import {
+  AGENT_DECK_RECORD_CLASS,
+  isAgentDeckRecord,
+} from '../../utils/agent-deck-records';
+import {
   parseTableCells,
   isTableRow,
   isSeparatorCell,
@@ -205,6 +209,15 @@ export class TaskKeywordDecorator {
       for (let lineNumber = 1; lineNumber <= doc.lines; lineNumber++) {
         const line = doc.line(lineNumber);
         const lineText = line.text;
+
+        // Agent Deck 的 AI 自动记录带 🤖：完成态不叠删除线，整行加类交给 CSS 抵消
+        if (isAgentDeckRecord(lineText)) {
+          builder.add(
+            line.from,
+            line.from,
+            Decoration.line({ class: AGENT_DECK_RECORD_CLASS }),
+          );
+        }
 
         // Track all block states
         this.updateBlockStates(lineText);

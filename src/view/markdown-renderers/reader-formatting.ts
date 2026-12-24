@@ -14,6 +14,7 @@ import { MarkdownPostProcessorContext, TFile, setTooltip } from 'obsidian';
 import { StateMenuBuilder } from '../components/state-menu-builder';
 import { getStateTransitionManager } from '../../services/task-update-coordinator';
 import { getTableCellIndex } from '../../utils/task-line-utils';
+import { markAgentDeckRecords } from '../../utils/agent-deck-records';
 
 /**
  * Cached regex for priority tokens with global flag.
@@ -168,6 +169,9 @@ export class ReaderViewFormatter {
 
       // Process task keywords in the rendered content
       this.processTaskKeywords(element);
+
+      // Agent Deck 的 AI 自动记录带 🤖：完成态不叠删除线（CSS 按这个类抵消）
+      markAgentDeckRecords(element);
 
       // Process priority pills in task lines
       this.processPriorityPills(element);

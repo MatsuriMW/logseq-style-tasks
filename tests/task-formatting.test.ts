@@ -393,6 +393,50 @@ describe('TaskKeywordDecorator block state tracking', () => {
       expect(keywordRange!.to).toBe(10);
     });
 
+    it('tags Agent Deck records so the completed styling can be cancelled', () => {
+      const lineText = '- DONE 🤖 10:00-10:12 project -> summary';
+      mockEditorView.state.doc = {
+        lines: 1,
+        line: jest.fn().mockReturnValue({
+          text: lineText,
+          from: 0,
+          to: lineText.length,
+          number: 1,
+        }),
+        lineAt: jest.fn().mockReturnValue({ number: 1 }),
+      };
+      mockEditorView.state.selection.main = {
+        head: 100,
+        from: 100,
+        to: 100,
+      };
+      mockEditorView.dom.parentElement.classList.contains.mockReturnValue(
+        false,
+      );
+
+      const decorator = new (TaskKeywordDecorator as any)(
+        mockEditorView,
+        createBaseSettings(),
+        {
+          testRegex: /^(>\s*)?([-*+]\s+)?(\[[ x]\]\s+)?(DONE)\s+/,
+          isHeadingTaskLine: () => false,
+          headingRegex: null,
+        },
+      );
+
+      const decorations = decorator.getDecorations();
+      const ranges: Array<{ from: number; to: number; value: any }> = [];
+      decorations.between(0, 100, (from: number, to: number, value: any) =>
+        ranges.push({ from, to, value }),
+      );
+
+      const agentRecord = ranges.find(
+        (r) =>
+          r.from === r.to && r.value?.spec?.class === 'todoseq-agent-record',
+      );
+      expect(agentRecord).toBeDefined();
+    });
+
     it('does not create decoration for non-task lines', () => {
       mockEditorView.state.doc = {
         lines: 1,
