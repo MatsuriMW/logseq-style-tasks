@@ -12,6 +12,7 @@ import {
   getKeywordGroup,
   keywordSortComparator,
   buildKeywordSortConfig,
+  compareFilePath,
   KeywordSortConfig,
 } from '../src/utils/task-sort';
 import { Task } from '../src/types/task';
@@ -2690,6 +2691,293 @@ describe('Keyword Sort Feature', () => {
           'REVIEW',
           'TODO',
           'PLANNED',
+        ]);
+      });
+    });
+
+    describe('SortOrder (asc / desc)', () => {
+      it('sorts default journal paths descending while keeping same-file lines top-to-bottom', () => {
+        const tasks = [
+          createBaseTask({ path: 'journals/2022_01_01.md', line: 1 }),
+          createBaseTask({ path: 'journals/2026_12_25.md', line: 10 }),
+          createBaseTask({ path: 'journals/2026_12_25.md', line: 2 }),
+          createBaseTask({ path: 'journals/2024_06_15.md', line: 5 }),
+        ];
+
+        expect(compareFilePath(tasks[0], tasks[1], 'asc')).toBeLessThan(0);
+        expect(compareFilePath(tasks[0], tasks[1], 'desc')).toBeGreaterThan(0);
+        expect(compareFilePath(tasks[1], tasks[2], 'desc')).toBeGreaterThan(0);
+
+        const desc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'default',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'desc',
+        );
+        expect(desc.map((t) => `${t.path}:${t.line}`)).toEqual([
+          'journals/2026_12_25.md:2',
+          'journals/2026_12_25.md:10',
+          'journals/2024_06_15.md:5',
+          'journals/2022_01_01.md:1',
+        ]);
+      });
+
+      it.each([
+        'sortByScheduled',
+        'sortByDeadline',
+        'sortByClosedDate',
+        'sortByStarted',
+      ] as const)(
+        'reverses %s in desc while keeping undated tasks at the end',
+        (method) => {
+          const field =
+            method === 'sortByScheduled'
+              ? 'scheduledDate'
+              : method === 'sortByDeadline'
+                ? 'deadlineDate'
+                : method === 'sortByClosedDate'
+                  ? 'closedDate'
+                  : 'startedDate';
+          const d1 = new Date('2024-01-01T00:00:00Z');
+          const d2 = new Date('2024-01-10T00:00:00Z');
+          const d3 = new Date('2024-01-20T00:00:00Z');
+          const tasks = [
+            createBaseTask({ path: 'a.md', line: 1, [field]: d2 }),
+            createBaseTask({ path: 'b.md', line: 1, [field]: null }),
+            createBaseTask({ path: 'c.md', line: 1, [field]: d1 }),
+            createBaseTask({ path: 'd.md', line: 1, [field]: d3 }),
+          ];
+
+          const asc = sortTasksWithThreeBlockSystem(
+            tasks,
+            now,
+            'showAll',
+            'showAll',
+            method,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'asc',
+          );
+          expect(asc.map((t) => t.path)).toEqual(['c.md', 'a.md', 'd.md', 'b.md']);
+
+          const desc = sortTasksWithThreeBlockSystem(
+            tasks,
+            now,
+            'showAll',
+            'showAll',
+            method,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'desc',
+          );
+          expect(desc.map((t) => t.path)).toEqual([
+            'd.md',
+            'a.md',
+            'c.md',
+            'b.md',
+          ]);
+        },
+      );
+
+      it('reverses sortByPriority in desc while keeping unprioritized tasks at the end', () => {
+        const tasks = [
+          createBaseTask({ path: 'med.md', priority: 'med' }),
+          createBaseTask({ path: 'none.md', priority: null }),
+          createBaseTask({ path: 'high.md', priority: 'high' }),
+          createBaseTask({ path: 'low.md', priority: 'low' }),
+        ];
+
+        const asc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'sortByPriority',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'asc',
+        );
+        expect(asc.map((t) => t.path)).toEqual([
+          'high.md',
+          'med.md',
+          'low.md',
+          'none.md',
+        ]);
+
+        const desc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'sortByPriority',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'desc',
+        );
+        expect(desc.map((t) => t.path)).toEqual([
+          'low.md',
+          'med.md',
+          'high.md',
+          'none.md',
+        ]);
+      });
+
+      it('reverses sortByUrgency in desc while keeping null urgency at the end', () => {
+        const tasks = [
+          createBaseTask({ path: 'mid.md', urgency: 5 }),
+          createBaseTask({ path: 'none.md', urgency: null }),
+          createBaseTask({ path: 'top.md', urgency: 10 }),
+          createBaseTask({ path: 'low.md', urgency: 1 }),
+        ];
+
+        const asc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'sortByUrgency',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'asc',
+        );
+        expect(asc.map((t) => t.path)).toEqual([
+          'top.md',
+          'mid.md',
+          'low.md',
+          'none.md',
+        ]);
+
+        const desc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'sortByUrgency',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'desc',
+        );
+        expect(desc.map((t) => t.path)).toEqual([
+          'low.md',
+          'mid.md',
+          'top.md',
+          'none.md',
+        ]);
+      });
+
+      it('reverses sortByKeyword groups and intra-group order in desc', () => {
+        const kwManager = new KeywordManager({});
+        const config = buildKeywordSortConfig(kwManager);
+        const tasks = [
+          createBaseTask({ path: 'a.md', state: 'TODO' }),
+          createBaseTask({ path: 'b.md', state: 'DOING' }),
+          createBaseTask({ path: 'c.md', state: 'WAIT' }),
+          createBaseTask({ path: 'd.md', state: 'DONE', completed: true }),
+        ];
+
+        const asc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'sortByKeyword',
+          config,
+          undefined,
+          undefined,
+          undefined,
+          'asc',
+        );
+        expect(asc.map((t) => t.state)).toEqual([
+          'DOING',
+          'TODO',
+          'WAIT',
+          'DONE',
+        ]);
+
+        const desc = sortTasksWithThreeBlockSystem(
+          tasks,
+          now,
+          'showAll',
+          'showAll',
+          'sortByKeyword',
+          config,
+          undefined,
+          undefined,
+          undefined,
+          'desc',
+        );
+        expect(desc.map((t) => t.state)).toEqual([
+          'DONE',
+          'WAIT',
+          'TODO',
+          'DOING',
+        ]);
+      });
+
+      it('applies desc within each block of three-block sorting', () => {
+        const tasks = [
+          createBaseTask({
+            path: 'cur1.md',
+            scheduledDate: pastDate,
+            completed: false,
+          }),
+          createBaseTask({
+            path: 'cur2.md',
+            scheduledDate: new Date('2024-01-15T08:00:00Z'),
+            completed: false,
+          }),
+          createBaseTask({
+            path: 'done1.md',
+            closedDate: new Date('2024-01-05T00:00:00Z'),
+            completed: true,
+          }),
+          createBaseTask({
+            path: 'done2.md',
+            closedDate: new Date('2024-01-12T00:00:00Z'),
+            completed: true,
+          }),
+        ];
+
+        const blocks = sortTasksInBlocks(
+          tasks,
+          now,
+          'showAll',
+          'sortToEnd',
+          'default',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'desc',
+        );
+        expect(blocks).toHaveLength(2);
+        expect(blocks[0].type).toBe('main');
+        expect(blocks[0].tasks.map((t) => t.path)).toEqual([
+          'cur2.md',
+          'cur1.md',
+        ]);
+        expect(blocks[1].type).toBe('completed');
+        expect(blocks[1].tasks.map((t) => t.path)).toEqual([
+          'done2.md',
+          'done1.md',
         ]);
       });
     });

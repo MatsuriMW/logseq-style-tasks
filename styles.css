@@ -4780,3 +4780,13 @@ li.todoseq-embedded-task-item,
   outline: 2px solid var(--interactive-accent);
   outline-offset: 1px;
 }
+
+.todoseq-panel .todoseq-sort-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.todoseq-panel .todoseq-sort-order-btn {
+  flex-shrink: 0;
+}

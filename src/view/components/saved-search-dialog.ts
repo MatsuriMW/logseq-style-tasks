@@ -2,7 +2,11 @@ import {
   SavedSearch,
   TodoTrackerSettings,
 } from '../../settings/settings-types';
-import { TaskListViewMode, SortMethod } from '../task-list/task-list-filter';
+import {
+  TaskListViewMode,
+  SortMethod,
+  SortOrder,
+} from '../task-list/task-list-filter';
 
 export interface SavedSearchDialogOptions {
   /** Existing saved search to edit (undefined for create mode) */
@@ -13,6 +17,8 @@ export interface SavedSearchDialogOptions {
   currentViewMode?: TaskListViewMode;
   /** Current sort method to pre-fill */
   currentSortMethod?: SortMethod;
+  /** Current sort order to pre-fill */
+  currentSortOrder?: SortOrder;
   /** Current future task sorting to pre-fill */
   currentFutureTaskSorting?: TodoTrackerSettings['futureTaskSorting'];
   /** Current match case state to pre-fill */
@@ -154,6 +160,28 @@ export class SavedSearchDialog {
       this.options.currentSortMethod ??
       '';
 
+    // Sort order field
+    const sortOrderGroup = form.createDiv({
+      cls: 'todoseq-saved-search-field',
+    });
+    sortOrderGroup.createEl('label', { text: 'Sort order' });
+    const sortOrderSelect = sortOrderGroup.createEl('select');
+    const sortOrderOptions = [
+      { value: '', label: 'Use current setting' },
+      { value: 'asc', label: 'Ascending (earliest first)' },
+      { value: 'desc', label: 'Descending (latest first)' },
+    ];
+    for (const opt of sortOrderOptions) {
+      sortOrderSelect.createEl('option', {
+        attr: { value: opt.value },
+        text: opt.label,
+      });
+    }
+    sortOrderSelect.value =
+      this.options.existingSearch?.sortOrder ??
+      this.options.currentSortOrder ??
+      '';
+
     // Completed tasks view mode field
     const viewModeGroup = form.createDiv({
       cls: 'todoseq-saved-search-field',
@@ -249,6 +277,7 @@ export class SavedSearchDialog {
         viewMode: (viewModeSelect.value || undefined) as
           TaskListViewMode | undefined,
         sortMethod: (sortSelect.value || undefined) as SortMethod | undefined,
+        sortOrder: (sortOrderSelect.value || undefined) as SortOrder | undefined,
         futureTaskSorting: (futureSelect.value || undefined) as
           TodoTrackerSettings['futureTaskSorting'] | undefined,
         matchCase:

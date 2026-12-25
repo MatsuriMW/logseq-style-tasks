@@ -22,6 +22,7 @@ import {
   TaskListFilter,
   TaskListViewMode,
   SortMethod,
+  SortOrder,
 } from './task-list-filter';
 import { TaskIssuesSurface } from './task-issues-surface';
 import { SearchSuggestionsController } from './search-suggestions';
@@ -36,7 +37,7 @@ import { TaskListRenderer } from './task-list-renderer';
 import { TaskListKeyboardInset } from './task-list-keyboard-inset';
 import { SavedSearchesController } from './saved-searches';
 
-export type { TaskListViewMode, SortMethod } from './task-list-filter';
+export type { TaskListViewMode, SortMethod, SortOrder } from './task-list-filter';
 
 export class TaskListView extends ItemView {
   static viewType = 'todoseq-view';
@@ -44,6 +45,7 @@ export class TaskListView extends ItemView {
   tasks: Task[];
   private defaultViewMode: TaskListViewMode;
   private defaultSortMethod: SortMethod;
+  private defaultSortOrder: SortOrder;
   private readonly toolbar: TaskListToolbar;
   private _searchKeyHandler: ((e: KeyboardEvent) => void) | undefined;
   private isCaseSensitive = false;
@@ -114,6 +116,7 @@ export class TaskListView extends ItemView {
     this.tasks = taskStateManager.getTasks();
     this.defaultViewMode = defaultViewMode;
     this.defaultSortMethod = plugin.settings.defaultSortMethod;
+    this.defaultSortOrder = plugin.settings.defaultSortOrder ?? 'asc';
     this.keywordManager = keywordManager;
     this.plugin = plugin;
     // Capture the coordinator from the plugin (set by PluginLifecycleManager).
@@ -215,6 +218,7 @@ export class TaskListView extends ItemView {
       getSaveSearchBtn: () => this.toolbar.getSaveSearchBtn(),
       getViewMode: () => this.getViewMode(),
       getSortMethod: () => this.getSortMethod(),
+      getSortOrder: () => this.getSortOrder(),
       getCaseSensitive: () => this.isCaseSensitive,
       setSavedSearchesInDropdown: (savedSearches) =>
         this.searchSuggestions.refreshSavedSearches(savedSearches),
@@ -225,6 +229,8 @@ export class TaskListView extends ItemView {
       setViewMode: (mode) => this.setViewMode(mode),
       getSortMethod: () => this.getSortMethod(),
       setSortMethod: (method) => this.setSortMethod(method),
+      getSortOrder: () => this.getSortOrder(),
+      setSortOrder: (order) => this.setSortOrder(order),
       getSearchQuery: () => this.getSearchQuery(),
       setSearchQuery: (q) => this.setSearchQuery(q),
       getCaseSensitive: () => this.isCaseSensitive,
@@ -358,6 +364,20 @@ export class TaskListView extends ItemView {
     this.contentEl.setAttr('data-sort-method', method);
   }
 
+  getSortOrder(): SortOrder {
+    const attr = this.contentEl.getAttr('data-sort-order');
+    if (attr === 'asc' || attr === 'desc') return attr;
+    return this.defaultSortOrder === 'desc' ? 'desc' : 'asc';
+  }
+
+  setSortOrder(order: SortOrder): void {
+    this.contentEl.setAttr('data-sort-order', order);
+  }
+
+  syncSortOrderButton(): void {
+    this.toolbar.syncSortOrderButton();
+  }
+
   /** Non-mutating transform for rendering */
   private transformForView(
     tasks: Task[],
@@ -365,11 +385,13 @@ export class TaskListView extends ItemView {
     outClassifications?: Map<Task, TaskClassification>,
   ): Task[] {
     const sortMethod = this.getSortMethod();
+    const sortOrder = this.getSortOrder();
     return this.taskListFilter.transformForView(
       tasks,
       mode,
       sortMethod,
       outClassifications,
+      sortOrder,
     );
   }
 
@@ -427,6 +449,11 @@ export class TaskListView extends ItemView {
       if (sortDropdown) {
         sortDropdown.value = search.sortMethod;
       }
+    }
+
+    if (search.sortOrder) {
+      this.setSortOrder(search.sortOrder);
+      this.toolbar.syncSortOrderButton();
     }
 
     // Apply future task sorting override if specified
@@ -492,6 +519,7 @@ export class TaskListView extends ItemView {
     this.setSearchQuery('');
     this.setViewMode(this.plugin.settings.taskListViewMode);
     this.setSortMethod(this.plugin.settings.defaultSortMethod);
+    this.setSortOrder(this.plugin.settings.defaultSortOrder ?? 'asc');
     this.isCaseSensitive = false;
 
     // Sync visible toolbar controls (same defensive lookups as applySavedSearch).
@@ -509,6 +537,7 @@ export class TaskListView extends ItemView {
       (sortDropdown as HTMLSelectElement).value =
         this.plugin.settings.defaultSortMethod;
     }
+    this.toolbar.syncSortOrderButton();
     const matchCaseBtn = this.contentEl.querySelector(
       '.input-right-decorator[aria-label="Match case"]',
     );
@@ -830,6 +859,7 @@ export class TaskListView extends ItemView {
     // Menu builder now directly accesses the plugin's keyword manager, so no need to recreate it
 
     // Update task list filter with new keyword manager
+    this.defaultSortOrder = this.plugin.settings.defaultSortOrder ?? 'asc';
     this.taskListFilter = new TaskListFilter(this.plugin, this.keywordManager);
 
     // Update task item renderer with new keyword manager and state manager

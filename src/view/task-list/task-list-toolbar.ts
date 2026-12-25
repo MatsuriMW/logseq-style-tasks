@@ -1,6 +1,10 @@
 import { Notice, Platform, setIcon, setTooltip } from 'obsidian';
 import type TodoTracker from '../../main';
-import type { SortMethod, TaskListViewMode } from './task-list-filter';
+import type {
+  SortMethod,
+  SortOrder,
+  TaskListViewMode,
+} from './task-list-filter';
 
 export interface TaskListToolbarDeps {
   getPlugin(): TodoTracker;
@@ -8,6 +12,8 @@ export interface TaskListToolbarDeps {
   setViewMode(mode: TaskListViewMode): void;
   getSortMethod(): SortMethod;
   setSortMethod(method: SortMethod): void;
+  getSortOrder(): SortOrder;
+  setSortOrder(order: SortOrder): void;
   getSearchQuery(): string;
   setSearchQuery(q: string): void;
   getCaseSensitive(): boolean;
@@ -30,6 +36,7 @@ export interface TaskListToolbarDeps {
 export class TaskListToolbar {
   private searchInputEl: HTMLInputElement | null = null;
   private saveSearchBtn: HTMLElement | null = null;
+  private sortOrderBtn: HTMLButtonElement | null = null;
   private searchRefreshDebounceTimer: number | null = null;
   private readonly SEARCH_REFRESH_DEBOUNCE_MS = 250; // 250ms debounce for search refresh
 
@@ -43,6 +50,26 @@ export class TaskListToolbar {
     return this.saveSearchBtn;
   }
 
+  /** Sync sort order button icon, attribute, and tooltip with current view state. */
+  syncSortOrderButton(): void {
+    const btn = this.sortOrderBtn;
+    if (!btn) return;
+    const order = this.deps.getSortOrder();
+    btn.setAttr('data-sort-order', order);
+    setIcon(
+      btn,
+      order === 'desc' ? 'arrow-down-wide-narrow' : 'arrow-up-narrow-wide',
+    );
+    const label = order === 'desc' ? 'Sort descending' : 'Sort ascending';
+    btn.setAttr('aria-label', label);
+    setTooltip(
+      btn,
+      order === 'desc'
+        ? 'Descending (latest first). Click to sort ascending.'
+        : 'Ascending (earliest first). Click to sort descending.',
+    );
+  }
+
   /** Clear timers and element references when the view closes. */
   cleanup(): void {
     if (this.searchRefreshDebounceTimer) {
@@ -51,6 +78,7 @@ export class TaskListToolbar {
     }
     this.searchInputEl = null;
     this.saveSearchBtn = null;
+    this.sortOrderBtn = null;
   }
 
   /** Build toolbar with icon-only mode buttons plus right-aligned search; dispatch event for persistence */
@@ -403,9 +431,11 @@ export class TaskListToolbar {
 
     this.deps.mountIssuesSurface(toolbar, searchResultsInfo);
 
-    // Right side: sort dropdown
-    // const sortDropdown = searchResultsInfo.createEl('div');
-    const select = searchResultsInfo.createEl('select', {
+    // Right side: sort dropdown + ascending/descending toggle
+    const sortControls = searchResultsInfo.createDiv({
+      cls: 'todoseq-sort-controls',
+    });
+    const select = sortControls.createEl('select', {
       cls: 'dropdown',
       attr: {
         'aria-label': 'Sort tasks by',
@@ -435,6 +465,22 @@ export class TaskListToolbar {
     const currentSortMethod = this.deps.getSortMethod();
     select.value = currentSortMethod;
 
+    const sortOrderBtn = sortControls.createEl('button', {
+      cls: 'clickable-icon todoseq-sort-order-btn',
+      attr: {
+        type: 'button',
+      },
+    });
+    this.sortOrderBtn = sortOrderBtn;
+    this.syncSortOrderButton();
+    sortOrderBtn.addEventListener('click', () => {
+      const next: SortOrder =
+        this.deps.getSortOrder() === 'desc' ? 'asc' : 'desc';
+      this.deps.setSortOrder(next);
+      this.syncSortOrderButton();
+      void this.deps.refreshVisibleList(false);
+    });
+
     // Add change handler for dropdown
     select.addEventListener('change', () => {
       const selectedValue = select.value;
@@ -459,8 +505,9 @@ export class TaskListToolbar {
       // Update the sort method (keep the current view mode)
       this.deps.setSortMethod(sortMethod);
 
-      // Update the dropdown to reflect the current sort method
+      // Update the dropdown and direction button to reflect the current state
       select.value = sortMethod;
+      this.syncSortOrderButton();
 
       // Refresh the visible list (transformForView will handle the sorting)
       // Reset to top since sort order changed fundamentally

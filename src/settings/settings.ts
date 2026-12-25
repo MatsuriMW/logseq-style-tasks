@@ -170,6 +170,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     },
     taskListViewMode: () => this.refreshViews(),
     futureTaskSorting: () => this.refreshViews(),
+    defaultSortOrder: () => this.refreshViews(true),
     taskDescriptionDisplay: () => this.refreshViews(),
     upcomingPeriod: () => this.refreshViews(),
     defaultDeadlineWarningPeriod: () => this.refreshViews(),
@@ -259,7 +260,7 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
-  private refreshAllTaskListViews = async () => {
+  private refreshAllTaskListViews = async (syncSortOrder = false) => {
     // Ensure the vault scanner's keyword manager has fresh settings
     // (keyword manager is a snapshot; it must be recreated when settings change)
     if (this.plugin.vaultScanner) {
@@ -279,6 +280,10 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
         // Sync each view's mode from settings before render
         const mode = this.plugin.settings.taskListViewMode;
         taskListView.setViewMode(mode);
+        if (syncSortOrder) {
+          taskListView.setSortOrder(this.plugin.settings.defaultSortOrder);
+          taskListView.syncSortOrderButton();
+        }
         // Update context menu config for settings changes
         taskListView.updateContextMenuConfig();
         // Use lighter refresh instead of full onOpen rebuild
@@ -302,8 +307,8 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
     }
   }
 
-  private refreshViews(): Promise<void> {
-    return this.refreshAllTaskListViews();
+  private refreshViews(syncSortOrder = false): Promise<void> {
+    return this.refreshAllTaskListViews(syncSortOrder);
   }
 
   /** Structural gates change the graph without changing any task revision. */
@@ -429,6 +434,20 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
                 sortByKeyword: 'Keyword',
               },
               defaultValue: 'default',
+            },
+          },
+          {
+            name: 'Default sort order',
+            desc: 'Whether the task list opens in ascending or descending order.',
+            aliases: ['sort', 'direction', 'ascending', 'descending', 'reverse'],
+            control: {
+              type: 'dropdown',
+              key: 'defaultSortOrder',
+              options: {
+                asc: 'Ascending (earliest first)',
+                desc: 'Descending (latest first)',
+              },
+              defaultValue: 'asc',
             },
           },
           {

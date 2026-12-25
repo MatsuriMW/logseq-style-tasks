@@ -290,6 +290,7 @@ export class EmbeddedTaskListManager {
           : undefined,
         undefined,
         urgencyAccessor,
+        params.sortOrder ?? 'asc',
       );
 
       return sorted;
@@ -355,6 +356,7 @@ export class EmbeddedTaskListManager {
       ? this.hashString(params.searchQuery)
       : 'none';
     const sortHash = params.sortMethod;
+    const sortOrderHash = params.sortOrder || 'asc';
     const completedHash = params.completed || 'default';
     const futureHash = params.future || 'default';
     const limitHash = params.limit || 'none';
@@ -365,7 +367,7 @@ export class EmbeddedTaskListManager {
     const skipSchedHash = params.skipScheduledWarningIfDeadline ?? 'global';
     const skipDeadHash = params.skipDeadlineWarningIfScheduled ?? 'global';
 
-    return `${this.cacheVersion}-${taskCount}-${scoreToken}-${searchHash}-${sortHash}-${completedHash}-${futureHash}-${limitHash}-${upcomingHash}-${schedWarnHash}-${deadWarnHash}-${skipSchedHash}-${skipDeadHash}`;
+    return `${this.cacheVersion}-${taskCount}-${scoreToken}-${searchHash}-${sortHash}-${sortOrderHash}-${completedHash}-${futureHash}-${limitHash}-${upcomingHash}-${schedWarnHash}-${deadWarnHash}-${skipSchedHash}-${skipDeadHash}`;
   }
 
   private getUrgencyScoreContext(): UrgencyScoreContext | undefined {

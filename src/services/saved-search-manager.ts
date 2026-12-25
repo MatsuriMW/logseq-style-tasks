@@ -1,5 +1,5 @@
 import { SavedSearch, TodoTrackerSettings } from '../settings/settings-types';
-import type { SortMethod } from '../utils/task-sort';
+import type { SortMethod, SortOrder } from '../utils/task-sort';
 
 const MAX_NAME_LENGTH = 50;
 
@@ -34,6 +34,7 @@ export function createSavedSearch(
   options: {
     viewMode?: TodoTrackerSettings['taskListViewMode'];
     sortMethod?: SortMethod;
+    sortOrder?: SortOrder;
     futureTaskSorting?: TodoTrackerSettings['futureTaskSorting'];
     matchCase?: boolean;
   } = {},
@@ -44,6 +45,7 @@ export function createSavedSearch(
     query,
     viewMode: options.viewMode,
     sortMethod: options.sortMethod,
+    sortOrder: options.sortOrder,
     futureTaskSorting: options.futureTaskSorting,
     matchCase: options.matchCase,
   };

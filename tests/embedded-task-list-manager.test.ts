@@ -553,5 +553,35 @@ describe('EmbeddedTaskListManager', () => {
       );
       expect(resultOverride.tasks.length).toBe(0);
     });
+
+    it('sorts descending and invalidates cache when sortOrder changes', async () => {
+      const tasks = [
+        createBaseTask({ path: 'journals/2023_01_01.md', line: 1 }),
+        createBaseTask({ path: 'journals/2026_01_01.md', line: 1 }),
+        createBaseTask({ path: 'journals/2024_01_01.md', line: 1 }),
+      ];
+
+      const asc = await manager.filterAndSortTasks(tasks, {
+        searchQuery: '',
+        sortMethod: 'filepath',
+        sortOrder: 'asc',
+      });
+      expect(asc.map((t) => t.path)).toEqual([
+        'journals/2023_01_01.md',
+        'journals/2024_01_01.md',
+        'journals/2026_01_01.md',
+      ]);
+
+      const desc = await manager.filterAndSortTasks(tasks, {
+        searchQuery: '',
+        sortMethod: 'filepath',
+        sortOrder: 'desc',
+      });
+      expect(desc.map((t) => t.path)).toEqual([
+        'journals/2026_01_01.md',
+        'journals/2024_01_01.md',
+        'journals/2023_01_01.md',
+      ]);
+    });
   });
 });

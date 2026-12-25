@@ -12,10 +12,10 @@ import { createUrgencyScoreAccessor } from '../../utils/task-urgency';
 import { Task } from '../../types/task';
 import type TodoTracker from '../../main';
 import { KeywordManager } from '../../utils/keyword-manager';
-import type { SortMethod } from '../../utils/task-sort';
+import type { SortMethod, SortOrder } from '../../utils/task-sort';
 import type { TaskListViewMode } from '../../types/view-state';
 
-export type { SortMethod } from '../../utils/task-sort';
+export type { SortMethod, SortOrder } from '../../utils/task-sort';
 export type { TaskListViewMode } from '../../types/view-state';
 
 /** How many tasks the current view-mode + future-dating filters are hiding. */
@@ -94,6 +94,19 @@ export class TaskListFilter {
     contentEl.setAttr('data-sort-method', method);
   }
 
+  getSortOrder(
+    contentEl: HTMLElement,
+    defaultSortOrder: SortOrder = 'asc',
+  ): SortOrder {
+    const attr = contentEl.getAttr('data-sort-order');
+    if (attr === 'asc' || attr === 'desc') return attr;
+    return defaultSortOrder === 'desc' ? 'desc' : 'asc';
+  }
+
+  setSortOrder(contentEl: HTMLElement, order: SortOrder): void {
+    contentEl.setAttr('data-sort-order', order);
+  }
+
   filterTasksByViewMode(tasks: Task[], mode: TaskListViewMode): Task[] {
     if (mode === 'hideCompleted') {
       return tasks.filter((t) => !t.completed);
@@ -134,6 +147,7 @@ export class TaskListFilter {
     mode: TaskListViewMode,
     sortMethod: SortMethod,
     outClassifications?: Map<Task, TaskClassification>,
+    sortOrder: SortOrder = 'asc',
   ): Task[] {
     const now = new Date();
 
@@ -173,6 +187,7 @@ export class TaskListFilter {
       sortMethod === 'sortByUrgency'
         ? this.getUrgencyAccessor(tasks)
         : undefined,
+      sortOrder,
     );
 
     return sortedTasks;

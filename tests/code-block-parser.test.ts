@@ -545,4 +545,26 @@ collapse: true`;
       expect(params.wrapContent).toBe('dynamic');
     });
   });
+
+  describe('sort-order option', () => {
+    it.each([
+      ['asc', 'asc'],
+      ['ascending', 'asc'],
+      ['desc', 'desc'],
+      ['descending', 'desc'],
+      ['DESC', 'desc'],
+    ])('parses sort-order: %s as %s', (input, expected) => {
+      const params = TodoseqCodeBlockParser.parse(
+        `sort: scheduled\nsort-order: ${input}`,
+      );
+      expect(params.error).toBeUndefined();
+      expect(params.sortOrder).toBe(expected);
+    });
+
+    it('errors on invalid sort-order value', () => {
+      const params = TodoseqCodeBlockParser.parse('sort-order: sideways');
+      expect(params.error).toContain('Invalid sort-order option');
+      expect(params.sortOrder).toBeUndefined();
+    });
+  });
 });

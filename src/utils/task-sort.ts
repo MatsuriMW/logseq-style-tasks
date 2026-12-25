@@ -51,6 +51,8 @@ export type SortMethod =
   | 'sortByUrgency'
   | 'sortByKeyword';
 
+export type SortOrder = 'asc' | 'desc';
+
 /**
  * Future task display options
  */
@@ -85,6 +87,21 @@ export interface TaskBlock {
 export const taskComparator = (a: Task, b: Task): number => {
   if (a.path === b.path) return a.line - b.line;
   return a.path.localeCompare(b.path);
+};
+
+/**
+ * Compare tasks by file path in the requested order while keeping lines inside
+ * the same note top-to-bottom.
+ */
+export const compareFilePath = (
+  a: Task,
+  b: Task,
+  sortOrder: SortOrder = 'asc',
+): number => {
+  if (a.path === b.path) return a.line - b.line;
+  return sortOrder === 'desc'
+    ? b.path.localeCompare(a.path)
+    : a.path.localeCompare(b.path);
 };
 
 /**
@@ -179,13 +196,16 @@ export function keywordSortComparator(
   a: Task,
   b: Task,
   config: KeywordSortConfig,
+  sortOrder: SortOrder = 'asc',
+  tieBreaker?: (a: Task, b: Task) => number,
 ): number {
+  const dir = sortOrder === 'desc' ? -1 : 1;
   const groupA = getKeywordGroup(a, config);
   const groupB = getKeywordGroup(b, config);
 
-  // Compare groups - lower group number = higher priority
+  // Compare groups - lower group number = higher priority when ascending
   if (groupA !== groupB) {
-    return groupA - groupB;
+    return (groupA - groupB) * dir;
   }
 
   // Same group - compare by keyword position within the group
@@ -196,7 +216,7 @@ export function keywordSortComparator(
 
   // If both keywords have defined positions, sort by position
   if (posA !== -1 && posB !== -1 && posA !== posB) {
-    return posA - posB;
+    return (posA - posB) * dir;
   }
 
   // If only one has a position, it comes first
@@ -207,8 +227,8 @@ export function keywordSortComparator(
     return 1;
   }
 
-  // Same group, same or unknown keyword position - fall back to taskComparator
-  return taskComparator(a, b);
+  // Same group, same or unknown keyword position - fall back to tieBreaker
+  return (tieBreaker ?? taskComparator)(a, b);
 }
 
 /**
@@ -481,154 +501,129 @@ function getSortFunction(
   sortMethod: SortMethod,
   keywordConfig?: KeywordSortConfig,
   urgencyAccessor?: UrgencyScoreAccessor,
+  sortOrder: SortOrder = 'asc',
 ): (a: Task, b: Task) => number {
+  const dir = sortOrder === 'desc' ? -1 : 1;
+  const fileTieBreaker = (a: Task, b: Task) => compareFilePath(a, b, sortOrder);
+  const fallbackCompare = (a: Task, b: Task) =>
+    keywordConfig
+      ? keywordSortComparator(a, b, keywordConfig, 'asc', fileTieBreaker)
+      : fileTieBreaker(a, b);
+
   switch (sortMethod) {
     case 'sortByScheduled':
       return (a, b) => {
         if (!a.scheduledDate && !b.scheduledDate) {
-          if (keywordConfig) {
-            return keywordSortComparator(a, b, keywordConfig);
-          }
-          return taskComparator(a, b);
+          return fallbackCompare(a, b);
         }
         if (!a.scheduledDate) return 1;
         if (!b.scheduledDate) return -1;
 
         const dateDiff = a.scheduledDate.getTime() - b.scheduledDate.getTime();
         if (dateDiff !== 0) {
-          return dateDiff;
+          return dateDiff * dir;
         }
 
-        // If scheduled dates are equal, use keyword sort as secondary
-        if (keywordConfig) {
-          return keywordSortComparator(a, b, keywordConfig);
-        }
-        return taskComparator(a, b);
+        return fallbackCompare(a, b);
       };
 
     case 'sortByDeadline':
       return (a, b) => {
         if (!a.deadlineDate && !b.deadlineDate) {
-          if (keywordConfig) {
-            return keywordSortComparator(a, b, keywordConfig);
-          }
-          return taskComparator(a, b);
+          return fallbackCompare(a, b);
         }
         if (!a.deadlineDate) return 1;
         if (!b.deadlineDate) return -1;
 
         const dateDiff = a.deadlineDate.getTime() - b.deadlineDate.getTime();
         if (dateDiff !== 0) {
-          return dateDiff;
+          return dateDiff * dir;
         }
 
-        // If deadline dates are equal, use keyword sort as secondary
-        if (keywordConfig) {
-          return keywordSortComparator(a, b, keywordConfig);
-        }
-        return taskComparator(a, b);
+        return fallbackCompare(a, b);
       };
 
     case 'sortByClosedDate':
       return (a, b) => {
-        // Tasks without closed dates go to the end
+        // Tasks without closed dates always go to the end
         if (!a.closedDate && !b.closedDate) {
-          if (keywordConfig) {
-            return keywordSortComparator(a, b, keywordConfig);
-          }
-          return taskComparator(a, b);
+          return fallbackCompare(a, b);
         }
         if (!a.closedDate) return 1;
         if (!b.closedDate) return -1;
 
-        // Compare closed dates (earlier first)
         const dateDiff = a.closedDate.getTime() - b.closedDate.getTime();
         if (dateDiff !== 0) {
-          return dateDiff;
+          return dateDiff * dir;
         }
 
-        // If closed dates are equal, use keyword sort as secondary
-        if (keywordConfig) {
-          return keywordSortComparator(a, b, keywordConfig);
-        }
-        return taskComparator(a, b);
+        return fallbackCompare(a, b);
       };
 
     case 'sortByStarted':
       return (a, b) => {
-        // Tasks without started dates go to the end (matches sortByClosedDate convention)
+        // Tasks without started dates always go to the end
         if (!a.startedDate && !b.startedDate) {
-          if (keywordConfig) {
-            return keywordSortComparator(a, b, keywordConfig);
-          }
-          return taskComparator(a, b);
+          return fallbackCompare(a, b);
         }
         if (!a.startedDate) return 1;
         if (!b.startedDate) return -1;
 
-        // Compare started dates (earlier first)
         const dateDiff = a.startedDate.getTime() - b.startedDate.getTime();
         if (dateDiff !== 0) {
-          return dateDiff;
+          return dateDiff * dir;
         }
 
-        // If started dates are equal, use keyword sort as secondary
-        if (keywordConfig) {
-          return keywordSortComparator(a, b, keywordConfig);
-        }
-        return taskComparator(a, b);
+        return fallbackCompare(a, b);
       };
 
     case 'sortByPriority':
       return (a, b) => {
-        const priorityOrder = { high: 3, med: 2, low: 1, null: 0 };
-        const aPriority = a.priority ? priorityOrder[a.priority] : 0;
-        const bPriority = b.priority ? priorityOrder[b.priority] : 0;
+        if (!a.priority && !b.priority) {
+          return fallbackCompare(a, b);
+        }
+        if (!a.priority) return 1;
+        if (!b.priority) return -1;
+
+        const priorityOrder = { high: 3, med: 2, low: 1 };
+        const aPriority = priorityOrder[a.priority];
+        const bPriority = priorityOrder[b.priority];
 
         if (aPriority !== bPriority) {
-          return bPriority - aPriority; // Higher priority first
+          return (bPriority - aPriority) * dir;
         }
 
-        // If priorities are equal, use keyword sort as secondary
-        if (keywordConfig) {
-          return keywordSortComparator(a, b, keywordConfig);
-        }
-        return taskComparator(a, b);
+        return fallbackCompare(a, b);
       };
 
     case 'sortByUrgency':
       return (a, b) => {
         const aUrgency = urgencyAccessor ? urgencyAccessor(a) : a.urgency;
         const bUrgency = urgencyAccessor ? urgencyAccessor(b) : b.urgency;
-        // Handle null urgency values - sort to end
+        // Null urgency values always sort to the end
         if (aUrgency === null && bUrgency === null) {
-          return taskComparator(a, b);
+          return fileTieBreaker(a, b);
         }
         if (aUrgency === null) return 1;
         if (bUrgency === null) return -1;
 
-        // Sort by urgency descending (higher urgency first)
         if (aUrgency !== bUrgency) {
-          return bUrgency - aUrgency;
+          return (bUrgency - aUrgency) * dir;
         }
 
-        // If urgencies are equal, use keyword sort as secondary
-        if (keywordConfig) {
-          return keywordSortComparator(a, b, keywordConfig);
-        }
-        return taskComparator(a, b);
+        return fallbackCompare(a, b);
       };
 
     case 'sortByKeyword':
       if (keywordConfig) {
-        return (a, b) => keywordSortComparator(a, b, keywordConfig);
+        return (a, b) =>
+          keywordSortComparator(a, b, keywordConfig, sortOrder, fileTieBreaker);
       }
-      // Fallback to default if no config provided
-      return taskComparator;
+      return fileTieBreaker;
 
     case 'default':
     default:
-      return taskComparator;
+      return fileTieBreaker;
   }
 }
 
@@ -657,6 +652,7 @@ export function sortTasksInBlocks(
   warningPeriodSettings?: WarningPeriodSettings,
   classifications?: Map<Task, TaskClassification>,
   urgencyAccessor?: UrgencyScoreAccessor,
+  sortOrder: SortOrder = 'asc',
 ): TaskBlock[] {
   // Classify all tasks - don't sort yet
   const classified: Record<TaskCategory, Task[]> = {
@@ -680,6 +676,7 @@ export function sortTasksInBlocks(
     sortMethod,
     keywordConfig,
     urgencyAccessor,
+    sortOrder,
   );
 
   const blocks: TaskBlock[] = [];
@@ -785,6 +782,7 @@ export function sortTasksWithThreeBlockSystem(
   warningPeriodSettings?: WarningPeriodSettings,
   classifications?: Map<Task, TaskClassification>,
   urgencyAccessor?: UrgencyScoreAccessor,
+  sortOrder: SortOrder = 'asc',
 ): Task[] {
   const blocks = sortTasksInBlocks(
     tasks,
@@ -796,6 +794,7 @@ export function sortTasksWithThreeBlockSystem(
     warningPeriodSettings,
     classifications,
     urgencyAccessor,
+    sortOrder,
   );
   return flattenBlocks(blocks);
 }

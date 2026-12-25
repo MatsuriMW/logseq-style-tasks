@@ -1,4 +1,5 @@
 import { Search } from '../../search/search';
+import type { SortOrder } from '../../utils/task-sort';
 
 /**
  * Valid sort options for embedded task lists
@@ -30,6 +31,7 @@ export type FutureOption =
 export interface TodoseqParameters {
   searchQuery: string;
   sortMethod: SortOption | 'default';
+  sortOrder?: SortOrder;
   completed?: CompletedOption;
   future?: FutureOption;
   limit?: number;
@@ -78,6 +80,7 @@ export class TodoseqCodeBlockParser {
       const lines = source.split('\n');
       let searchQuery = '';
       let sortMethod: SortOption | 'default' = 'default';
+      let sortOrder: SortOrder | undefined;
       let completed: CompletedOption | undefined;
       let future: FutureOption | undefined;
       let limit: number | undefined;
@@ -131,6 +134,20 @@ export class TodoseqCodeBlockParser {
           } else {
             throw new Error(
               `Invalid sort method: ${sortValue}. Valid options: filepath, scheduled, deadline, closed, started, priority, urgency, keyword`,
+            );
+          }
+        } else if (trimmed.startsWith('sort-order:')) {
+          const orderValue = trimmed
+            .substring('sort-order:'.length)
+            .trim()
+            .toLowerCase();
+          if (orderValue === 'asc' || orderValue === 'ascending') {
+            sortOrder = 'asc';
+          } else if (orderValue === 'desc' || orderValue === 'descending') {
+            sortOrder = 'desc';
+          } else {
+            throw new Error(
+              `Invalid sort-order option: ${orderValue}. Valid options: asc, ascending, desc, descending`,
             );
           }
         } else if (trimmed.startsWith('show-completed:')) {
@@ -435,6 +452,7 @@ export class TodoseqCodeBlockParser {
       return {
         searchQuery,
         sortMethod,
+        sortOrder,
         completed,
         future,
         limit,
@@ -460,6 +478,7 @@ export class TodoseqCodeBlockParser {
       return {
         searchQuery: '',
         sortMethod: 'default',
+        sortOrder: undefined,
         error: errorMessage,
         showFile: undefined,
         showUrgency: undefined,

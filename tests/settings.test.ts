@@ -878,6 +878,7 @@ describe('TodoTrackerSettingTab', () => {
           'Task descriptions',
           'Upcoming period (days)',
           'Default sort method',
+          'Default sort order',
           'Week starts on',
         ],
         'Task detection': [
@@ -950,6 +951,19 @@ describe('TodoTrackerSettingTab', () => {
       expect(Object.keys(defaultSortOptions)).toHaveLength(8);
       expect(Object.keys(defaultSortOptions)).toContain('sortByStarted');
 
+      const defaultSortOrder = controlOf(
+        findSetting(defs, 'Default sort order'),
+      );
+      expect(defaultSortOrder).toMatchObject({
+        type: 'dropdown',
+        key: 'defaultSortOrder',
+        options: {
+          asc: 'Ascending (earliest first)',
+          desc: 'Descending (latest first)',
+        },
+        defaultValue: 'asc',
+      });
+
       expect(
         controlOf(findSetting(defs, 'Upcoming period (days)')),
       ).toMatchObject({
@@ -1005,6 +1019,13 @@ describe('TodoTrackerSettingTab', () => {
         'Completed tasks': ['done', 'filter'],
         'Future dated tasks': ['upcoming', 'filter'],
         'Upcoming period (days)': ['days', 'window'],
+        'Default sort order': [
+          'sort',
+          'direction',
+          'ascending',
+          'descending',
+          'reverse',
+        ],
         'Week starts on': ['calendar', 'week'],
         'Enable smart date recognition': ['natural language', 'dates'],
         'Inactive keywords': ['todo', 'states'],

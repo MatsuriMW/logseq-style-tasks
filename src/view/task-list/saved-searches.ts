@@ -10,7 +10,11 @@ import {
   findSavedSearchByQuery,
 } from '../../services/saved-search-manager';
 import { SavedSearchDialog } from '../components/saved-search-dialog';
-import type { SortMethod, TaskListViewMode } from './task-list-filter';
+import type {
+  SortMethod,
+  SortOrder,
+  TaskListViewMode,
+} from './task-list-filter';
 
 export interface SavedSearchesDeps {
   app: App;
@@ -22,6 +26,7 @@ export interface SavedSearchesDeps {
   getSaveSearchBtn(): HTMLElement | null;
   getViewMode(): TaskListViewMode;
   getSortMethod(): SortMethod;
+  getSortOrder(): SortOrder;
   getCaseSensitive(): boolean;
   setSavedSearchesInDropdown(savedSearches: SavedSearch[]): void;
 }
@@ -58,12 +63,14 @@ export class SavedSearchesController {
       query,
       currentViewMode: this.deps.getViewMode(),
       currentSortMethod: this.deps.getSortMethod(),
+      currentSortOrder: this.deps.getSortOrder(),
       currentFutureTaskSorting: plugin.settings.futureTaskSorting,
       currentMatchCase: this.deps.getCaseSensitive(),
       onSave: (savedData) => {
         const newSearch = createSavedSearch(savedData.name, savedData.query, {
           viewMode: savedData.viewMode,
           sortMethod: savedData.sortMethod,
+          sortOrder: savedData.sortOrder,
           futureTaskSorting: savedData.futureTaskSorting,
           matchCase: savedData.matchCase,
         });
@@ -89,6 +96,7 @@ export class SavedSearchesController {
       existingSearch: search,
       currentViewMode: this.deps.getViewMode(),
       currentSortMethod: this.deps.getSortMethod(),
+      currentSortOrder: this.deps.getSortOrder(),
       currentFutureTaskSorting: plugin.settings.futureTaskSorting,
       currentMatchCase: this.deps.getCaseSensitive(),
       onSave: (savedData) => {
@@ -97,6 +105,7 @@ export class SavedSearchesController {
           query: savedData.query,
           viewMode: savedData.viewMode,
           sortMethod: savedData.sortMethod,
+          sortOrder: savedData.sortOrder,
           futureTaskSorting: savedData.futureTaskSorting,
           matchCase: savedData.matchCase,
         });

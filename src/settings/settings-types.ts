@@ -2,6 +2,7 @@ import {
   DefaultLogseqStyleSettings,
   LogseqStyleSettings,
 } from '../logseq-style/settings';
+import type { SortOrder } from '../utils/task-sort';
 
 export interface SavedSearch {
   id: string; // unique identifier
@@ -17,6 +18,7 @@ export interface SavedSearch {
     | 'sortByPriority'
     | 'sortByUrgency'
     | 'sortByKeyword'; // optional override
+  sortOrder?: SortOrder; // optional override
   futureTaskSorting?: 'showAll' | 'showUpcoming' | 'sortToEnd' | 'hideFuture'; // optional override
   matchCase?: boolean; // optional: enable case-sensitive search
 }
@@ -97,6 +99,7 @@ export interface TodoTrackerSettings extends LogseqStyleSettings {
     | 'sortByPriority'
     | 'sortByUrgency'
     | 'sortByKeyword'; // default sort method for task list view
+  defaultSortOrder: SortOrder; // default sort direction for task list view
   languageCommentSupport: boolean; // language-specific comment support settings
   weekStartsOn: 'Monday' | 'Sunday'; // controls which day the week starts on for date filtering
   formatTaskKeywords: boolean; // format task keywords in editor
@@ -183,6 +186,7 @@ export const DefaultSettings: TodoTrackerSettings = {
   taskListViewMode: 'showAll',
   futureTaskSorting: 'showAll',
   defaultSortMethod: 'default', // Default to file path sorting
+  defaultSortOrder: 'asc',
   languageCommentSupport: false,
   weekStartsOn: 'Monday', // Default to Monday as requested
   formatTaskKeywords: true, // Default to enabled

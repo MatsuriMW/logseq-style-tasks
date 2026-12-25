@@ -279,6 +279,9 @@ describe('TaskListView', () => {
         (pluginMock.settings as { defaultSortMethod: string })
           .defaultSortMethod,
       );
+      expect(view.getSortOrder()).toBe(
+        (pluginMock.settings as { defaultSortOrder: string }).defaultSortOrder,
+      );
       expect(view['isCaseSensitive']).toBe(false);
       expect(view['contentEl']?.getAttr('data-search')).toBe('');
       expect(refreshSpy).toHaveBeenCalledWith(true);
@@ -405,6 +408,40 @@ describe('TaskListView', () => {
       }
       view['defaultSortMethod'] = 'sortByDeadline' as SortMethod;
       expect(view['getSortMethod']()).toBe('sortByDeadline');
+    });
+
+    it('should set, get, and fallback sortOrder', () => {
+      if (!view['contentEl']) {
+        view['contentEl'] = activeDocument.createElement('div');
+      }
+      view['defaultSortOrder'] = 'desc';
+      expect(view.getSortOrder()).toBe('desc');
+      view.setSortOrder('asc');
+      expect(view.getSortOrder()).toBe('asc');
+    });
+
+    it('should toggle sort order when clicking toolbar button', async () => {
+      const contentEl = view['contentEl'];
+      const refreshSpy = jest
+        .spyOn(
+          view as unknown as { refreshVisibleList: jest.Mock },
+          'refreshVisibleList',
+        )
+        .mockResolvedValue(undefined);
+
+      view['buildToolbar'](contentEl);
+      const btn = contentEl.querySelector(
+        '.todoseq-sort-order-btn',
+      ) as HTMLButtonElement;
+      expect(btn).not.toBeNull();
+      expect(btn.getAttribute('data-sort-order')).toBe('asc');
+      expect(btn.getAttribute('aria-label')).toBe('Sort ascending');
+
+      btn.click();
+      expect(view.getSortOrder()).toBe('desc');
+      expect(btn.getAttribute('data-sort-order')).toBe('desc');
+      expect(btn.getAttribute('aria-label')).toBe('Sort descending');
+      expect(refreshSpy).toHaveBeenCalledWith(false);
     });
   });
 

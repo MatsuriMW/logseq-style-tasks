@@ -337,4 +337,16 @@ describe('DefaultSettings - saved searches', () => {
     expect(DefaultSettings.savedSearches[2].name).toBe('Active');
     expect(DefaultSettings.savedSearches[2].query).toBe('state:active');
   });
+
+  test('createSavedSearch preserves sortOrder option', () => {
+    const saved = createSavedSearch('Recent', '', {
+      sortMethod: 'default',
+      sortOrder: 'desc',
+    });
+    expect(saved.sortOrder).toBe('desc');
+  });
+
+  test('DefaultSettings defaults sortOrder to asc', () => {
+    expect(DefaultSettings.defaultSortOrder).toBe('asc');
+  });
 });
