@@ -32,7 +32,15 @@ When you install TODOseq for the first time, it starts with the defaults below, 
 
 **Visual Effects When Enabled:**
 
-Task keywords (`TODO`, `DOING`, `DONE`, etc.) appear in bold font. Active task states use a blend of your Obsidian theme's accent color; completed and archived states fade to a much quieter accent, muted title text and a neutral priority badge. Embedded task-list keywords stay uncolored so reporting lists remain distinct from capture. See [Editor Integration](editor.md), [Reader View](reader.md) and [Embedded Task Lists](embedded-task-lists.md) for full details.
+Task keywords (`TODO`, `DOING`, `DONE`, etc.) appear in bold font with per-keyword status colors (automatically yielding to Agent Deck when loaded); completed and archived tasks keep their status hue (archived blends quieter), muted title text, and a neutral priority badge, with no strikethrough line by default (see **Strikethrough Completed Tasks** below). Embedded task-list keywords stay uncolored so reporting lists remain distinct from capture. See [Editor Integration](editor.md), [Reader View](reader.md) and [Embedded Task Lists](embedded-task-lists.md) for full details.
+
+### Strikethrough Completed Tasks
+
+**Setting**: "Strikethrough completed tasks" toggle (in **Logseq style**)
+
+**Description**: Show or hide the strikethrough line on completed and archived tasks across the editor, Reading view, Task List, and embedded task lists (including checkbox rows that carry a task keyword). Plain non-keyword `- [x]` checkboxes keep Obsidian's native styling. Agent Deck `🤖` records stay unstruck even when this toggle is turned on.
+
+**Default**: Off
 
 ## Reader View Settings
 
@@ -843,3 +851,21 @@ The code block and comment block inclusion settings also apply to numeric footno
 ## Date tracking scope
 
 The closed-date, started-date and scheduled/deadline date actions apply to Markdown and Org tasks. Code-comment tasks keep their source intact: their state changes rewrite only the keyword, and date actions are no-ops.
+
+## Logseq Style
+
+These settings live under **Settings → Logseq Style Tasks → Logseq style** and **Keyword cycle groups**:
+
+- **Children of "todos:" are tasks** (default on): direct children of a `- todos:` item without a keyword or checkbox are read as `TODO`; the keyword is written into the line the first time its state changes.
+- **Toggle adds a keyword to plain items** (default on): running **Toggle task state** on a list item without a keyword inserts the default inactive keyword.
+- **Priority shorthand** (default on): typing `todoa write` or `todo a 写稿` expands to `TODO [#A] write` when the cursor leaves the line.
+- **Uppercase keywords**: keywords uppercased automatically when typed in lower or mixed case (e.g. `TODO4AI`).
+- **Fractions are progress** (default on): standalone fractions like `2/3` (denominator up to 10) are ignored by smart date recognition.
+- **Keyword icons** (default on): shows a Lucide icon before each keyword in the editor with a one-shot animation when the state changes (respects `prefers-reduced-motion`).
+- **Strikethrough completed tasks** (default off): shows a strikethrough line on completed and archived tasks across the editor, Reading view, Task List, and embedded lists (including keyword checkbox rows). Agent Deck `🤖` records stay unstruck even when turned on.
+- **Task sounds** (default on): plays a short synthesized Web Audio cue when a task changes state while Obsidian is focused.
+- **Keyword tooltip** (default on): shows a `Task keyword: …` tooltip on hover.
+- **Clicking a keyword**: either cycles task state (`toggle`) or opens a per-keyword query note (`note`) inside **Keyword note folder** generated from **Keyword note template**.
+- **Keyword cycle groups**: define ordered lists of keywords; each group registers its own command for a dedicated hotkey in **Settings → Hotkeys**.
+
+**Agent Deck status-color priority**: when Agent Deck is loaded, Logseq Style Tasks automatically yields its fallback keyword and icon color rules so Agent Deck's status colors take precedence regardless of plugin load order. User CSS snippets overriding `--tsq-kw` or `--tsq-ico` also take precedence automatically.

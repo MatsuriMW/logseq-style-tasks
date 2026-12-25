@@ -22,6 +22,7 @@ export function buildKeywordButton(
 ): HTMLSpanElement {
   const span = container.createSpan({ cls: className });
   span.setText(task.state);
+  span.setAttr('data-task-keyword', task.state.toUpperCase());
   span.setAttr('role', 'button');
   span.setAttr('tabindex', '0');
   span.setAttr('aria-checked', String(task.completed));

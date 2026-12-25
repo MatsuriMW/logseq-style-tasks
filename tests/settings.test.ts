@@ -1891,4 +1891,24 @@ describe('TodoTrackerSettingTab', () => {
       ).resolves.toBeUndefined();
     });
   });
+
+  describe('completedTaskStrikethrough setting', () => {
+    it('defaults to false and exposes a toggle in Logseq style settings', () => {
+      expect(DefaultSettings.completedTaskStrikethrough).toBe(false);
+      const defs = settingTab.getSettingDefinitions();
+      const logseqGroup = defs.find(
+        (item: any) => item.type === 'group' && item.heading === 'Logseq style',
+      ) as {
+        items: Array<{
+          name: string;
+          control?: { key?: string; type?: string };
+        }>;
+      };
+      expect(logseqGroup).toBeDefined();
+      const toggle = logseqGroup.items.find(
+        (item) => item.control?.key === 'completedTaskStrikethrough',
+      );
+      expect(toggle?.control?.type).toBe('toggle');
+    });
+  });
 });

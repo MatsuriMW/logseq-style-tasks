@@ -1,5 +1,6 @@
 import { Editor, Notice } from 'obsidian';
 import { EditorView, ViewUpdate } from '@codemirror/view';
+import { buildKeywordAlternation, INLINE_TIME_RANGE_REGEX } from './syntax';
 
 /**
  * Priority shorthand and the Eisenhower toggles.
@@ -17,7 +18,6 @@ import { EditorView, ViewUpdate } from '@codemirror/view';
  */
 
 const ITEM = /^(\s*(?:[-*+]|\d+[.)])\s+)(\*\*\d{1,2}[:：]\d{2}\*\*\s*)?(.*)$/;
-const TIME = /^\d{1,2}[:：]\d{2}(?:\s*[-–~～]\s*\d{1,2}[:：]\d{2})?\s*/;
 const PRIO = /\[#([ABC])\]/;
 const AXES: Record<string, [number, number]> = {
   A: [1, 1],
@@ -31,18 +31,12 @@ const LABEL: Record<string, string> = {
   '': 'Priority removed',
 };
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const alternation = (keywords: string[]) =>
-  keywords
-    .slice()
-    .sort((a, b) => b.length - a.length)
-    .map(escape)
-    .join('|');
-
 function short(text: string, keywords: string[]) {
   // Two-letter keywords such as NO would rewrite ordinary English ("no a …")
   const longEnough = keywords.filter((k) => k.length > 2);
-  const k = new RegExp(`^(${alternation(longEnough)})`, 'i').exec(text);
+  const k = new RegExp(`^(${buildKeywordAlternation(longEnough)})`, 'i').exec(
+    text,
+  );
   if (!k) return null;
   const rest = text.slice(k[0].length);
   const m =
@@ -59,7 +53,7 @@ function short(text: string, keywords: string[]) {
 }
 
 function joinPriority(priority: string, rest: string): string {
-  const t = TIME.exec(rest);
+  const t = INLINE_TIME_RANGE_REGEX.exec(rest);
   if (!t) return `[#${priority}]${rest ? ' ' + rest : ''}`;
   const after = rest.slice(t[0].length);
   return `${t[0].trimEnd()} [#${priority}]${after ? ' ' + after : ''}`;
@@ -75,7 +69,10 @@ export function expandShorthand(
   if (!m) return null;
   const head = m[1] + (m[2] ?? '');
   if (uppercaseKeywords.length) {
-    const u = new RegExp(`^(${alternation(uppercaseKeywords)})(?=\\s|$)`, 'i');
+    const u = new RegExp(
+      `^(${buildKeywordAlternation(uppercaseKeywords)})(?=\\s|$)`,
+      'i',
+    );
     const word = u.exec(m[3])?.[1];
     if (word) {
       return word === word.toUpperCase()
@@ -112,11 +109,13 @@ export function setPriority(
     head += cb[0].trimEnd() + ' ';
     rest = rest.slice(cb[0].length);
   }
-  const k = new RegExp(`^(${alternation(keywords)})(?:\\s+|$)`).exec(rest);
+  const k = new RegExp(
+    `^(${buildKeywordAlternation(keywords)})(?:\\s+|$)`,
+  ).exec(rest);
   if (k) {
     head += k[1] + ' ';
     rest = rest.slice(k[0].length);
-    const t = TIME.exec(rest);
+    const t = INLINE_TIME_RANGE_REGEX.exec(rest);
     if (t) {
       head += t[0].trimEnd() + ' ';
       rest = rest.slice(t[0].length);

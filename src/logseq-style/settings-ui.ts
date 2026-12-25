@@ -172,6 +172,11 @@ export function buildLogseqStyleGroups(
         control: { type: 'toggle', key: 'keywordIcons' },
       },
       {
+        name: 'Strikethrough completed tasks',
+        desc: 'Show a strikethrough line on completed and archived tasks. Off by default.',
+        control: { type: 'toggle', key: 'completedTaskStrikethrough' },
+      },
+      {
         name: 'Task sounds',
         desc: 'Play a short, quiet sound when a task changes state. Silent while Obsidian is in the background.',
         control: { type: 'toggle', key: 'taskSounds' },

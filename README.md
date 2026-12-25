@@ -32,8 +32,8 @@ Every addition can be turned off in **Settings → Logseq Style Tasks → Logseq
 
   ```markdown
   - todos:
-    - write the report        ← read as TODO
-    - DOING review the PR     ← keeps its own keyword
+    - write the report ← read as TODO
+    - DOING review the PR ← keeps its own keyword
   ```
 
 - **Toggle on a plain item adds `TODO`.** Toggle task state on a list item without a keyword turns it into a task, on an empty line it starts `- TODO `.
@@ -43,7 +43,8 @@ Every addition can be turned off in **Settings → Logseq Style Tasks → Logseq
 - **Uppercase keywords.** Keywords you list (for example `TODO4AI`) are uppercased when typed in lower case.
 - **Animated keyword icons.** A small icon in front of each keyword in the editor. Each plays a short animation once, right after the line changes state, and then rests: nothing loops, so an idle editor does not keep repainting. Respects reduced motion.
 - **Task sounds.** A short, quiet synthesized cue when a task changes state, whoever changed it: a hotkey, a click, the Task List, or typing. Forward steps rise (DONE settles softly), pauses and cancellations fall. No audio files, silent while Obsidian is in the background.
-- **A calmer palette.** Lower-saturation keyword colors tuned for light themes, including colors for decision keywords (`YES` / `NO` / `MAYBE`) and agent session states (`TOREVIEW`, `NEEDOK`, `ERRORED`, `HITLIMIT`, `QUEUED`, `DELEGATED`) if you add them as custom keywords.
+- **A calmer palette (yields to Agent Deck).** Lower-saturation keyword colors tuned for light themes, including colors for decision keywords (`YES` / `NO` / `MAYBE`), AI task keywords (`TODO4AI` / `TODOFORAI` / `TODO2AI` / `TODOTOAI`), and agent session states (`TOREVIEW`, `NEEDOK`, `ERRORED`, `HITLIMIT`, `QUEUED`, `DELEGATED`) if you add them as custom keywords. Colors also apply to completed/archived keywords and Task List rows; when Agent Deck is loaded, its status colors take priority automatically.
+- **Completed tasks unstruck by default.** Completed and archived tasks stay readable without a strikethrough line across the editor, Reading view, Task List, and embedded task lists (including checkbox rows that carry a keyword). Turn on **Strikethrough completed tasks** in **Settings → Logseq Style Tasks → Logseq style** if you want the line-through back; Agent Deck `🤖` records still stay unstruck.
 - **Click a keyword to open its note** (optional). Instead of changing the state, a click opens `Keyword queries/DOING.md`, created from a template the first time. The default template is an embedded task list of every task in that state.
 - **Fractions are progress.** A standalone `2/3` on a task line is progress, not February 3rd.
 - **Keyword tooltip** can be turned off.
@@ -69,7 +70,7 @@ For everything inherited from TODOseq (keywords, Task List, search, dates, embed
 
 ## Maintenance
 
-This fork follows upstream. When TODOseq releases a new version (for example 0.22.x), it is merged in. The fork has its own version numbers starting at 1.0.0; each release note says which TODOseq version it is based on. 1.1.0 is based on TODOseq 0.25.0. If a feature from here is adopted by TODOseq, it is removed from the fork.
+This fork follows upstream. When TODOseq releases a new version (for example 0.22.x), it is merged in. The fork has its own version numbers starting at 1.0.0; each release note says which TODOseq version it is based on. 1.2.0 is based on TODOseq 0.25.0. If a feature from here is adopted by TODOseq, it is removed from the fork.
 
 Bugs in the additions above: [report here](https://github.com/MatsuriMW/logseq-style-tasks/issues). Bugs that also happen in TODOseq: please report them [upstream](https://github.com/scross01/obsidian-todoseq/issues).
 

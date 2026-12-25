@@ -211,7 +211,7 @@ See [Search Functionality](search.md) for details.
 
 ### Completed Task Indicators
 
-Tasks with DONE, CANCELED, or CANCELLED states are visually marked as completed. Their state badge keeps only a faint blend of the theme accent, while the title fades into heavily muted text with strikethrough. Completed rows also mute their priority badge to a neutral chip. Archived tasks fade further still in the editor and Reader view. Embedded task-list keywords remain uncolored.
+Tasks with DONE, CANCELED, or CANCELLED states are visually marked as completed. Their state badge carries the task's status color (`data-task-keyword`, yielding to Agent Deck and user CSS snippets), while the title fades into muted text with no strikethrough by default. Turn on **Strikethrough completed tasks** in **Settings → Logseq Style Tasks → Logseq style** to restore line-through. Completed rows also mute their priority badge to a neutral chip. Archived tasks fade further still in the editor and Reader view. Embedded task-list keywords remain uncolored.
 
 ### Priority Badges
 

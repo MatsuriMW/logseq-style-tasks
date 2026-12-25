@@ -754,5 +754,15 @@ describe('PluginLifecycleManager', () => {
       await lifecycleManager.onunload();
       expect(clearSpy).toHaveBeenCalled();
     });
+
+    it('destroys and clears logseqStyle on unload', async () => {
+      const logseqStyleMock = { destroy: jest.fn() };
+      (pluginMock as any).logseqStyle = logseqStyleMock;
+
+      await lifecycleManager.onunload();
+
+      expect(logseqStyleMock.destroy).toHaveBeenCalledTimes(1);
+      expect((pluginMock as any).logseqStyle).toBeNull();
+    });
   });
 });

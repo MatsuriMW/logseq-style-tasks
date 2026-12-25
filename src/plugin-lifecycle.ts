@@ -856,12 +856,16 @@ export class PluginLifecycleManager {
     // Conditional ribbon icon - only show on mobile devices
     if (Platform.isMobile) {
       // workaround obsidianmd/ui/sentence-case -- "Open TODOseq"
-      this.plugin.addRibbonIcon(TASK_VIEW_ICON, 'Open ' + 'Logseq Style Tasks', () => {
-        this.plugin.uiManager.showTasks().catch((error) => {
-          new Notice('Failed to open task list');
-          console.error('Error opening task list:', error);
-        });
-      });
+      this.plugin.addRibbonIcon(
+        TASK_VIEW_ICON,
+        'Open ' + 'Logseq Style Tasks',
+        () => {
+          this.plugin.uiManager.showTasks().catch((error) => {
+            new Notice('Failed to open task list');
+            console.error('Error opening task list:', error);
+          });
+        },
+      );
     }
 
     // Auto-open task view in right sidebar when plugin loads
@@ -969,6 +973,10 @@ export class PluginLifecycleManager {
     d.register('smart date processor', () => {
       this.plugin.smartDateProcessor?.destroy();
       this.plugin.smartDateProcessor = null;
+    });
+    d.register('logseq style', () => {
+      this.plugin.logseqStyle?.destroy();
+      this.plugin.logseqStyle = null;
     });
     d.register('remaining references', () => {
       this.plugin.taskEditor = null;

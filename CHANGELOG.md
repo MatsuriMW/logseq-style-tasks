@@ -1,5 +1,12 @@
 # Change Log
 
+## 1.2.0
+
+- Completed and archived tasks no longer show a strikethrough line by default across the editor, Reading view, Task List, and embedded task lists (including checkbox rows that carry a task keyword). Turn on **Settings → Logseq Style Tasks → Logseq style → Strikethrough completed tasks** to restore line-through; Agent Deck `🤖` records stay unstruck either way.
+- Restored per-status keyword colors on completed and archived tasks (`DONE`, `CANCELLED`, `FAILED`, `YES`, `NO`), `TODO4AI`/`TODOFORAI`/`TODO2AI`/`TODOTOAI`, `TOREVIEW` (now solid misty cyan), and Task List panel rows.
+- When Agent Deck is loaded, Logseq Style Tasks now automatically yields its fallback keyword and icon colors so Agent Deck's status colors take priority regardless of plugin load order.
+- Toggling Logseq Style settings (keyword icons, tooltips, `todos:` parent blocks, completed strikethrough) now updates open editors and views immediately.
+
 ## 0.25.0
 
 - Reorganized the TODOseq settings into task list, detection, keywords, state transitions, dependencies, warning periods, archive and experimental groups, with clearer descriptions and searchable synonyms.

@@ -2,24 +2,39 @@ import { Editor } from 'obsidian';
 import type TodoTracker from '../main';
 import { CycleGroupCommands } from './cycle-groups';
 import { keywordIconsExtension } from './keyword-icons';
+import { LogseqPresentationController } from './presentation';
 import { priorityShorthandExtension, togglePriorityAxis } from './priority';
 import { setProgressFractions } from './progress-fraction';
 import { TaskSounds } from './sounds';
 import { setTodosParentBlock } from './todos-parent';
 
+interface AppliedSnapshot {
+  keywordIcons: boolean;
+  keywordTooltip: boolean;
+  todosParentBlock: boolean;
+  taskSounds: boolean;
+}
+
 /**
  * Entry point for the features added by the Logseq Style Tasks fork, so the
- * upstream lifecycle only needs two calls: register on load, apply on save.
+ * upstream lifecycle only needs three calls: register on load, apply on save,
+ * destroy on unload.
  */
 export class LogseqStyle {
   private cycleGroups: CycleGroupCommands;
+  private sounds: TaskSounds;
+  private presentation: LogseqPresentationController;
+  private lastApplied: AppliedSnapshot | null = null;
 
   constructor(private plugin: TodoTracker) {
     this.cycleGroups = new CycleGroupCommands(plugin);
+    this.sounds = new TaskSounds(plugin);
+    this.presentation = new LogseqPresentationController(plugin);
   }
 
   register(): void {
     const plugin = this.plugin;
+    this.presentation.register();
     this.applySettings();
 
     plugin.registerEditorExtension([
@@ -40,7 +55,7 @@ export class LogseqStyle {
           : null,
       ),
     ]);
-    new TaskSounds(plugin).register();
+    this.sounds.register();
 
     const toggle = (editor: Editor, axis: 0 | 1) =>
       togglePriorityAxis(
@@ -65,8 +80,45 @@ export class LogseqStyle {
 
   /** Called after settings change */
   applySettings(): void {
-    setProgressFractions(this.plugin.settings.progressFractions);
-    setTodosParentBlock(this.plugin.settings.todosParentBlock);
+    const prev = this.lastApplied;
+    const s = this.plugin.settings;
+
+    setProgressFractions(s.progressFractions);
+    setTodosParentBlock(s.todosParentBlock);
     this.cycleGroups.sync();
+    this.presentation.sync();
+
+    if (!s.taskSounds) {
+      this.sounds.clearCache();
+    }
+
+    this.lastApplied = {
+      keywordIcons: s.keywordIcons,
+      keywordTooltip: s.keywordTooltip,
+      todosParentBlock: s.todosParentBlock,
+      taskSounds: s.taskSounds,
+    };
+
+    if (prev !== null) {
+      if (
+        prev.keywordIcons !== s.keywordIcons ||
+        prev.keywordTooltip !== s.keywordTooltip
+      ) {
+        this.plugin.refreshVisibleEditorDecorations?.();
+      }
+      if (prev.keywordTooltip !== s.keywordTooltip) {
+        this.plugin.refreshReaderViewFormatter?.();
+      }
+      if (prev.todosParentBlock !== s.todosParentBlock) {
+        void this.plugin.scanVault?.();
+      }
+    }
+  }
+
+  destroy(): void {
+    this.presentation.destroy();
+    this.sounds.destroy();
+    this.cycleGroups.destroy();
+    this.lastApplied = null;
   }
 }

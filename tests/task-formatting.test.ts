@@ -1209,4 +1209,37 @@ describe('TaskKeywordPluginView glue', () => {
 
     expect(() => plugin.styleTableTaskCells(view)).not.toThrow();
   });
+
+  it('adds todoseq-completed-task-line on completed and archived lines without RangeSetBuilder errors', () => {
+    const view = createView({
+      lines: [
+        '- [x] DONE finish task',
+        '- DONE 🤖 10:00-10:12 project -> summary',
+        '- ARCHIVED old task',
+      ],
+    });
+    const completedParser = {
+      testRegex: /^(>\s*)?([-*+]\s+)?(\[[ x]\]\s+)?(TODO|DONE|ARCHIVED)\s+/,
+      allKeywords: ['TODO', 'DONE', 'ARCHIVED'],
+      isHeadingTaskLine: () => false,
+    } as any;
+    const plugin = new (TaskKeywordPluginView as any)(
+      view,
+      settings,
+      () => completedParser,
+    );
+    const lineClasses: Array<{ from: number; cls: string }> = [];
+
+    plugin.decorations.between(
+      0,
+      200,
+      (from: number, _to: number, value: any) => {
+        if (value?.spec?.class?.includes('todoseq-completed-task-line')) {
+          lineClasses.push({ from, cls: value.spec.class });
+        }
+      },
+    );
+
+    expect(lineClasses).toHaveLength(3);
+  });
 });

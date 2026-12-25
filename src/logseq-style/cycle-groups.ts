@@ -68,6 +68,13 @@ export class CycleGroupCommands {
     }
   }
 
+  destroy(): void {
+    for (const id of this.registered) {
+      this.plugin.removeCommand?.(id);
+    }
+    this.registered.clear();
+  }
+
   private run(
     groupId: string,
     checking: boolean,

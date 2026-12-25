@@ -2,11 +2,13 @@
  * @jest-environment jsdom
  */
 
+import type { App } from 'obsidian';
 import {
   AGENT_DECK_RECORD_CLASS,
+  isAgentDeckLoaded,
   isAgentDeckRecord,
   markAgentDeckRecords,
-} from '../src/utils/agent-deck-records';
+} from '../src/logseq-style/agent-deck-interop';
 import { installObsidianDomMocks } from './helpers/obsidian-dom-mock';
 
 describe('agent deck records', () => {
@@ -78,5 +80,24 @@ describe('agent deck records', () => {
         .querySelector('li')!
         .classList.contains(AGENT_DECK_RECORD_CLASS),
     ).toBe(false);
+  });
+
+  it('detects whether Agent Deck is loaded or enabled in Obsidian', () => {
+    expect(
+      isAgentDeckLoaded({
+        plugins: { plugins: { 'agent-deck': {} } },
+      } as unknown as App),
+    ).toBe(true);
+    expect(
+      isAgentDeckLoaded({
+        plugins: { enabledPlugins: new Set(['agent-deck']) },
+      } as unknown as App),
+    ).toBe(true);
+    expect(
+      isAgentDeckLoaded({
+        plugins: { plugins: {}, enabledPlugins: new Set(['other-plugin']) },
+      } as unknown as App),
+    ).toBe(false);
+    expect(isAgentDeckLoaded({} as unknown as App)).toBe(false);
   });
 });

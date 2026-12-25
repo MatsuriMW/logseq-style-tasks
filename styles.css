@@ -1023,14 +1023,6 @@
   text-decoration: line-through;
 }
 
-/* Agent Deck AI records (lines carrying 🤖) already state their outcome through
-   the keyword and timing, so completed ones are not struck through. */
-:is(.markdown-preview-view, .cm-editor)
-  .todoseq-agent-record
-  :is(.todoseq-completed-keyword, .todoseq-completed-task-text) {
-  text-decoration: none;
-}
-
 /* Archived task styling - keeps the hue but recedes further than completed */
 /* Works for both built-in (ARCHIVED) and custom archived keywords */
 :is(.markdown-preview-view, .cm-editor)
@@ -4197,81 +4189,247 @@ li.todoseq-embedded-task-item,
   min-height: 24px;
 }
 
-/* ---------- Logseq Style Tasks: keyword colors ----------
-   Moving forward (TODO / DOING / DONE) is blue, red, green; stopped or failed
-   states use warmer, greyer tones. Saturation is kept low for long sessions.
-   Tuned for light themes. Change a color through --tsq-kw; the glow follows. */
-.todoseq-keyword-formatted[data-task-keyword] {
-  --tsq-kw: var(--interactive-accent);
-  color: var(--tsq-kw);
+/* ============================================================================
+   Logseq Style Tasks (fork) — Layered styles
+   ----------------------------------------------------------------------------
+   Layer 1: Completed task strikethrough control (default OFF via body class)
+   Layer 2: Keyword color token consumer (--tsq-kw, wins over upstream 0.25.0)
+   Layer 3: Zero-specificity fallback palette (yields to Agent Deck & snippets)
+   Layer 4: Keyword icons layout & one-shot animations
+   ============================================================================ */
+
+/* ---------- Layer 1: Completed task strikethrough control ---------- */
+
+/* Agent Deck AI records (lines carrying 🤖) already state their outcome through
+   the keyword and timing, so completed ones stay unstruck even when the user
+   turns completed strikethrough back on. */
+:is(.markdown-preview-view, .cm-editor)
+  .todoseq-agent-record
+  :is(.todoseq-completed-keyword, .todoseq-completed-task-text) {
+  text-decoration: none;
 }
+
+/* Default-off strikethrough suppression across editor, reader, Task List,
+   embedded lists, and Obsidian native checkbox rows carrying a keyword. */
+body.tsq-no-completed-strikethrough
+  :is(.markdown-preview-view, .cm-editor)
+  :is(
+    .todoseq-completed-task-text,
+    .todoseq-completed-keyword:not(:hover),
+    .todoseq-keyword-formatted.todoseq-completed-keyword:not(:hover),
+    .todoseq-archived-task-text,
+    .todoseq-archived-keyword:not(:hover),
+    .todoseq-keyword-formatted.todoseq-archived-keyword:not(:hover)
+  ),
+body.tsq-no-completed-strikethrough
+  .markdown-source-view.mod-cm6
+  .HyperMD-task-line.todoseq-completed-task-line,
+body.tsq-no-completed-strikethrough
+  .markdown-preview-view
+  li.task-list-item.is-checked.todoseq-completed-task-line,
+body.tsq-no-completed-strikethrough .todoseq-panel .todoseq-task-text.completed,
+body.tsq-no-completed-strikethrough
+  .todoseq-panel
+  .todoseq-task-item.completed
+  .todo-task-keyword:not(:hover),
+body.tsq-no-completed-strikethrough
+  .todoseq-embedded-task-completed
+  :is(.todoseq-embedded-task-text, .todoseq-embedded-task-state) {
+  text-decoration: none;
+}
+
+body.tsq-no-completed-strikethrough
+  :is(.markdown-preview-view, .cm-editor)
+  .todoseq-keyword-formatted:is(
+    .todoseq-completed-keyword,
+    .todoseq-archived-keyword
+  ):hover,
+body.tsq-no-completed-strikethrough
+  .todoseq-panel
+  .todoseq-task-item.completed
+  .todo-task-keyword:hover {
+  text-decoration: underline;
+}
+
+/* ---------- Layer 2: Keyword color token resolution ----------
+   Placed after upstream's (0,3,0) completed/archived/table/footnote rules so
+   --tsq-kw always wins, whether provided by Agent Deck, a user CSS snippet,
+   or the fallback palette below. text-shadow is intentionally omitted here so
+   it cannot clobber Agent Deck's `text-shadow: none` on gradient keywords. */
 :is(.cm-editor, .markdown-preview-view)
   .todoseq-keyword-formatted[data-task-keyword],
 .markdown-source-view
   .table-cell-wrapper
   .todoseq-keyword-formatted[data-task-keyword] {
-  text-shadow: 0 0 1px color-mix(in srgb, var(--tsq-kw) 25%, transparent);
+  color: var(--tsq-kw, var(--interactive-accent));
 }
-.todoseq-keyword-formatted:is(
-  [data-task-keyword='TODO'],
-  [data-task-keyword='LATER']
+
+:is(.cm-editor, .markdown-preview-view)
+  .todoseq-keyword-formatted[data-task-keyword].todoseq-archived-keyword {
+  color: color-mix(
+    in srgb,
+    var(--tsq-kw, var(--text-accent, var(--interactive-accent))) 55%,
+    var(--background-primary)
+  );
+}
+
+.todoseq-panel .todoseq-task-item .todo-task-keyword[data-task-keyword] {
+  color: var(
+    --tsq-kw,
+    color-mix(
+      in srgb,
+      var(--text-accent, var(--interactive-accent)) 80%,
+      var(--text-normal)
+    )
+  );
+}
+
+.todoseq-panel
+  .todoseq-task-item.completed
+  .todo-task-keyword[data-task-keyword] {
+  color: var(
+    --tsq-kw,
+    color-mix(
+      in srgb,
+      var(--text-accent, var(--interactive-accent)) 55%,
+      var(--background-primary)
+    )
+  );
+}
+
+/* ---------- Layer 3: Fallback keyword & icon palette ----------
+   Every rule is wrapped in :where(...) for zero specificity and gated on
+   body:not(.tsq-agent-deck-active), so Agent Deck and user CSS snippets always
+   take precedence regardless of stylesheet load order. No catch-all --tsq-kw
+   reset is emitted. */
+:where(
+  body:not(.tsq-agent-deck-active)
+    :is(.cm-editor, .markdown-preview-view)
+    .todoseq-keyword-formatted[data-task-keyword],
+  body:not(.tsq-agent-deck-active)
+    .markdown-source-view
+    .table-cell-wrapper
+    .todoseq-keyword-formatted[data-task-keyword]
+) {
+  text-shadow: 0 0 1px
+    color-mix(
+      in srgb,
+      var(--tsq-kw, var(--interactive-accent)) 25%,
+      transparent
+    );
+}
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='TODO'],
+      [data-task-keyword='LATER']
+    )
 ) {
   --tsq-kw: #5c86b4;
 }
-.todoseq-keyword-formatted:is(
-  [data-task-keyword='DOING'],
-  [data-task-keyword='NOW'],
-  [data-task-keyword='IN-PROGRESS']
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='TODO4AI'],
+      [data-task-keyword='TODOFORAI'],
+      [data-task-keyword='TODO2AI'],
+      [data-task-keyword='TODOTOAI']
+    )
+) {
+  --tsq-kw: #6b7ec4;
+}
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='DOING'],
+      [data-task-keyword='NOW'],
+      [data-task-keyword='IN-PROGRESS']
+    )
 ) {
   --tsq-kw: #c8635f;
 }
-.todoseq-keyword-formatted[data-task-keyword='DONE'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='DONE']
+) {
   --tsq-kw: #629c7f;
 }
-.todoseq-keyword-formatted[data-task-keyword='PAUSED'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='PAUSED']
+) {
   --tsq-kw: #b39a3e;
 }
-.todoseq-keyword-formatted:is(
-  [data-task-keyword='WAITING'],
-  [data-task-keyword='WAIT']
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='WAITING'],
+      [data-task-keyword='WAIT']
+    )
 ) {
   --tsq-kw: #8f7fb6;
 }
-.todoseq-keyword-formatted[data-task-keyword='SUSPENDED'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='SUSPENDED']
+) {
   --tsq-kw: #a17f66;
 }
-.todoseq-keyword-formatted:is(
-  [data-task-keyword='CANCELLED'],
-  [data-task-keyword='CANCELED']
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='CANCELLED'],
+      [data-task-keyword='CANCELED']
+    )
 ) {
   --tsq-kw: #a4a8ac;
 }
-.todoseq-keyword-formatted[data-task-keyword='FAILED'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='FAILED']
+) {
   --tsq-kw: #93606b;
 }
 /* Decision keywords follow their group: YES like DONE, NO like CANCELLED, MAYBE like WAITING */
-.todoseq-keyword-formatted[data-task-keyword='YES'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='YES']
+) {
   --tsq-kw: #629c7f;
 }
-.todoseq-keyword-formatted[data-task-keyword='NO'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='NO']
+) {
   --tsq-kw: #a4a8ac;
 }
-.todoseq-keyword-formatted[data-task-keyword='MAYBE'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='MAYBE']
+) {
   --tsq-kw: #8f7fb6;
 }
+/* TOREVIEW only asks for a look rather than a decision, so keep it in calm misty cyan. */
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='TOREVIEW']
+) {
+  --tsq-kw: #6fa9b8;
+}
 /* Agent session states between DOING and done. Each starts at the DOING red
-   and fades toward where it stopped: TOREVIEW → yellow (waiting for review),
-   NEEDOK → ochre (waiting for approval), ERRORED → wine (stopped on an error),
-   DELEGATED → teal (handed to another agent), HITLIMIT → grey purple (usage
-   limit), QUEUED → misty blue (queued to resume). HITLIMIT and NEEDOK are
-   shown with a trailing "!" / "?". */
-.todoseq-keyword-formatted:is(
-  [data-task-keyword='TOREVIEW'],
-  [data-task-keyword='HITLIMIT'],
-  [data-task-keyword='NEEDOK'],
-  [data-task-keyword='QUEUED'],
-  [data-task-keyword='ERRORED'],
-  [data-task-keyword='DELEGATED']
+   and fades toward where it stopped: NEEDOK → ochre (waiting for approval),
+   ERRORED → wine (stopped on an error), DELEGATED → teal (handed to another
+   agent), HITLIMIT → grey purple (usage limit), QUEUED → misty blue (queued
+   to resume). HITLIMIT and NEEDOK are shown with a trailing "!" / "?". */
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='HITLIMIT'],
+      [data-task-keyword='NEEDOK'],
+      [data-task-keyword='QUEUED'],
+      [data-task-keyword='ERRORED'],
+      [data-task-keyword='DELEGATED']
+    )
 ) {
   --tsq-kw: #c8635f;
   background-image: linear-gradient(90deg, var(--tsq-kw), var(--tsq-kw-to) 85%);
@@ -4279,43 +4437,152 @@ li.todoseq-embedded-task-item,
   background-clip: text;
   -webkit-text-fill-color: transparent;
 }
-.todoseq-keyword-formatted[data-task-keyword='TOREVIEW'] {
-  --tsq-kw-to: #b39a3e;
-}
-.todoseq-keyword-formatted[data-task-keyword='NEEDOK'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='NEEDOK']
+) {
   --tsq-kw-to: #bf7a45;
 }
-.todoseq-keyword-formatted[data-task-keyword='ERRORED'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='ERRORED']
+) {
   --tsq-kw-to: #93606b;
 }
-.todoseq-keyword-formatted[data-task-keyword='HITLIMIT'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='HITLIMIT']
+) {
   --tsq-kw-to: #8a5a8c;
 }
-.todoseq-keyword-formatted[data-task-keyword='QUEUED'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='QUEUED']
+) {
   --tsq-kw-to: #6f86a8;
 }
-.todoseq-keyword-formatted[data-task-keyword='DELEGATED'] {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='DELEGATED']
+) {
   --tsq-kw-to: #5b9690;
 }
-.todoseq-keyword-formatted[data-task-keyword='HITLIMIT']::after {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='HITLIMIT']
+)::after {
   content: '!';
 }
-.todoseq-keyword-formatted[data-task-keyword='NEEDOK']::after {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .todoseq-keyword-formatted[data-task-keyword='NEEDOK']
+)::after {
   content: '?';
 }
-:is(.cm-editor, .markdown-preview-view, .table-cell-wrapper)
-  .todoseq-keyword-formatted:is(
-    [data-task-keyword='TOREVIEW'],
-    [data-task-keyword='HITLIMIT'],
-    [data-task-keyword='NEEDOK'],
-    [data-task-keyword='QUEUED'],
-    [data-task-keyword='ERRORED'],
-    [data-task-keyword='DELEGATED']
-  ) {
+:where(
+  body:not(.tsq-agent-deck-active)
+    :is(.cm-editor, .markdown-preview-view, .table-cell-wrapper)
+    .todoseq-keyword-formatted:is(
+      [data-task-keyword='HITLIMIT'],
+      [data-task-keyword='NEEDOK'],
+      [data-task-keyword='QUEUED'],
+      [data-task-keyword='ERRORED'],
+      [data-task-keyword='DELEGATED']
+    )
+) {
   text-shadow: none; /* Gradient text is transparent; a text shadow would show through */
 }
 
-/* ---------- Logseq Style Tasks: keyword icons ----------
+/* Task List panel status tokens (zero-specificity so snippets or future Agent
+   Deck rules override cleanly). */
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is(
+      [data-task-keyword='TODO'],
+      [data-task-keyword='LATER']
+    )
+) {
+  --tsq-kw: #5c86b4;
+}
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is(
+      [data-task-keyword='TODO4AI'],
+      [data-task-keyword='TODOFORAI'],
+      [data-task-keyword='TODO2AI'],
+      [data-task-keyword='TODOTOAI']
+    )
+) {
+  --tsq-kw: #6b7ec4;
+}
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is(
+      [data-task-keyword='DOING'],
+      [data-task-keyword='NOW'],
+      [data-task-keyword='IN-PROGRESS']
+    )
+) {
+  --tsq-kw: #c8635f;
+}
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is([data-task-keyword='DONE'], [data-task-keyword='YES'])
+) {
+  --tsq-kw: #629c7f;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='PAUSED']) {
+  --tsq-kw: #b39a3e;
+}
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is(
+      [data-task-keyword='WAITING'],
+      [data-task-keyword='WAIT'],
+      [data-task-keyword='MAYBE']
+    )
+) {
+  --tsq-kw: #8f7fb6;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='SUSPENDED']) {
+  --tsq-kw: #a17f66;
+}
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is(
+      [data-task-keyword='CANCELLED'],
+      [data-task-keyword='CANCELED'],
+      [data-task-keyword='NO']
+    )
+) {
+  --tsq-kw: #a4a8ac;
+}
+:where(
+  .todoseq-panel
+    .todo-task-keyword:is(
+      [data-task-keyword='FAILED'],
+      [data-task-keyword='ERRORED']
+    )
+) {
+  --tsq-kw: #93606b;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='TOREVIEW']) {
+  --tsq-kw: #6fa9b8;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='NEEDOK']) {
+  --tsq-kw: #bf7a45;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='HITLIMIT']) {
+  --tsq-kw: #8a5a8c;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='QUEUED']) {
+  --tsq-kw: #6f86a8;
+}
+:where(.todoseq-panel .todo-task-keyword[data-task-keyword='DELEGATED']) {
+  --tsq-kw: #5b9690;
+}
+
+/* ---------- Layer 4: Keyword icons layout & animations ----------
    Icons follow lucide-animated; color follows the keyword (gradient keywords
    use the color they fade to). Every animation plays once under .is-fire, right
    after the line switches keyword. Nothing loops: a looping animation keeps the
@@ -4340,55 +4607,90 @@ li.todoseq-embedded-task-item,
   transform-box: view-box;
   transform-origin: 12px 12px;
 }
-.tsq-ico:is([data-kw='TODO'], [data-kw='LATER']) {
+.tsq-ico.tsq-ico-bot {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.14em;
+  width: auto;
+  vertical-align: -0.16em;
+}
+.tsq-ico.tsq-ico-bot svg {
+  width: 1em;
+  height: 1em;
+  flex: none;
+}
+:where(
+  body:not(.tsq-agent-deck-active)
+    .tsq-ico:is([data-kw='TODO'], [data-kw='LATER'])
+) {
   --tsq-ico: #5c86b4;
 }
-.tsq-ico:is([data-kw='DOING'], [data-kw='NOW'], [data-kw='IN-PROGRESS']) {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .tsq-ico:is(
+      [data-kw='TODO4AI'],
+      [data-kw='TODOFORAI'],
+      [data-kw='TODO2AI'],
+      [data-kw='TODOTOAI']
+    )
+) {
+  --tsq-ico: #6b7ec4;
+}
+:where(
+  body:not(.tsq-agent-deck-active)
+    .tsq-ico:is([data-kw='DOING'], [data-kw='NOW'], [data-kw='IN-PROGRESS'])
+) {
   --tsq-ico: #c8635f;
 }
-.tsq-ico[data-kw='DONE'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='DONE']) {
   --tsq-ico: #629c7f;
 }
-.tsq-ico[data-kw='PAUSED'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='PAUSED']) {
   --tsq-ico: #b39a3e;
 }
-.tsq-ico:is([data-kw='WAITING'], [data-kw='WAIT']) {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .tsq-ico:is([data-kw='WAITING'], [data-kw='WAIT'])
+) {
   --tsq-ico: #8f7fb6;
 }
-.tsq-ico[data-kw='SUSPENDED'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='SUSPENDED']) {
   --tsq-ico: #a17f66;
 }
-.tsq-ico:is([data-kw='CANCELLED'], [data-kw='CANCELED']) {
+:where(
+  body:not(.tsq-agent-deck-active)
+    .tsq-ico:is([data-kw='CANCELLED'], [data-kw='CANCELED'])
+) {
   --tsq-ico: #a4a8ac;
 }
-.tsq-ico[data-kw='FAILED'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='FAILED']) {
   --tsq-ico: #93606b;
 }
-.tsq-ico[data-kw='TOREVIEW'] {
-  --tsq-ico: #b39a3e;
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='TOREVIEW']) {
+  --tsq-ico: #6fa9b8;
 }
-.tsq-ico[data-kw='NEEDOK'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='NEEDOK']) {
   --tsq-ico: #bf7a45;
 }
-.tsq-ico[data-kw='ERRORED'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='ERRORED']) {
   --tsq-ico: #93606b;
 }
-.tsq-ico[data-kw='HITLIMIT'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='HITLIMIT']) {
   --tsq-ico: #8a5a8c;
 }
-.tsq-ico[data-kw='QUEUED'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='QUEUED']) {
   --tsq-ico: #6f86a8;
 }
-.tsq-ico[data-kw='DELEGATED'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='DELEGATED']) {
   --tsq-ico: #5b9690;
 }
-.tsq-ico[data-kw='YES'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='YES']) {
   --tsq-ico: #629c7f;
 }
-.tsq-ico[data-kw='NO'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='NO']) {
   --tsq-ico: #a4a8ac;
 }
-.tsq-ico[data-kw='MAYBE'] {
+:where(body:not(.tsq-agent-deck-active) .tsq-ico[data-kw='MAYBE']) {
   --tsq-ico: #8f7fb6;
 }
 
@@ -4447,7 +4749,8 @@ li.todoseq-embedded-task-item,
 }
 
 /* TODO: the eight segments of circle-dashed light up one by one */
-.tsq-ico-todo.is-fire .seg {
+.tsq-ico-todo.is-fire .seg,
+.tsq-ico-bot.is-fire .seg {
   animation: tsq-fade 0.3s ease-out both;
   animation-delay: calc((var(--i) + 1) * 0.1s);
 }
