@@ -8,6 +8,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
+import { createKeywordRegexCache, stripTaskPrefixAndMeta } from './syntax';
 
 /**
  * Animated icon in front of each task keyword in the editor (Live Preview and
@@ -194,7 +195,6 @@ export interface KeywordIconConfig {
 }
 
 const FIRE_MS = 2500;
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 class Icon extends WidgetType {
   constructor(
@@ -206,7 +206,11 @@ class Icon extends WidgetType {
   }
 
   eq(other: Icon): boolean {
-    return other.keyword === this.keyword && other.fire === this.fire;
+    return (
+      other.keyword === this.keyword &&
+      other.kind === this.kind &&
+      other.fire === this.fire
+    );
   }
 
   toDOM(): HTMLElement {
@@ -214,11 +218,20 @@ class Icon extends WidgetType {
     el.className = `tsq-ico tsq-ico-${this.kind}${this.fire ? ' is-fire' : ''}`;
     el.setAttribute('data-kw', this.keyword);
     el.setAttribute('aria-hidden', 'true');
-    const svg = new DOMParser().parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[this.kind]}</svg>`,
-      'image/svg+xml',
-    ).documentElement;
-    el.appendChild(document.importNode(svg, true));
+    const doc = el.ownerDocument;
+    const makeSvg = (body: string, cls = '') => {
+      const parsed = new DOMParser().parseFromString(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${cls ? ` class="${cls}"` : ''}>${body}</svg>`,
+        'image/svg+xml',
+      ).documentElement;
+      return doc.importNode(parsed, true);
+    };
+    if (this.kind === 'bot') {
+      el.appendChild(makeSvg(ICON.todo, 'tsq-ico__todo'));
+      el.appendChild(makeSvg(ICON.bot, 'tsq-ico__bot'));
+    } else {
+      el.appendChild(makeSvg(ICON[this.kind] ?? ''));
+    }
     return el;
   }
 
@@ -242,24 +255,13 @@ const inCode = (view: EditorView, pos: number): boolean => {
 export function keywordIconsExtension(
   getConfig: () => KeywordIconConfig | null,
 ): Extension {
-  let cachedKeywords = '';
-  let line: RegExp | null = null;
-  const lineRegex = (keywords: string[]): RegExp => {
-    const key = keywords.join('|');
-    if (!line || key !== cachedKeywords) {
-      cachedKeywords = key;
-      const alternation = keywords
-        .slice()
-        .sort((a, b) => b.length - a.length)
-        .map(escape)
-        .join('|');
-      // Keyword at the start of the line, after quote, list marker and a bold **07:37** time
-      line = new RegExp(
-        `^(\\s*(?:>\\s*)*(?:(?:[-*+]|\\d+[.)])\\s+)?(?:\\*\\*\\d{1,2}[:：]\\d{2}\\*\\*\\s*)?)(${alternation})(?=\\s|$)`,
-      );
-    }
-    return line;
-  };
+  const lineRegex = createKeywordRegexCache(
+    (alternation) =>
+      // Keyword at the start of the line, after quote, heading/list marker, checkbox and a bold **07:37** time
+      new RegExp(
+        `^(\\s*(?:>\\s*)*(?:(?:#{1,6}|[-*+]|\\d+[.)])\\s+)?(?:\\[[ xX/-]\\]\\s+)?(?:\\*\\*\\d{1,2}[:：]\\d{2}\\*\\*\\s*)?)(${alternation})(?=\\s|$)`,
+      ),
+  );
 
   return ViewPlugin.fromClass(
     class {
@@ -278,17 +280,9 @@ export function keywordIconsExtension(
 
       /** The text without keyword, time and priority: stays the same when only the keyword changes */
       bodyOf(text: string, config: KeywordIconConfig): string {
-        return text
-          .replace(lineRegex(config.keywords), '$1')
-          .replace(
-            /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*\d{1,2}[:：]\d{2}\*\*\s*)?/,
-            '',
-          )
-          .replace(
-            /^\s*(?:\[#[ABC]\]\s*)?(?:\d{1,2}[:：]\d{2}(?:\s*[-–~～]\s*\d{1,2}[:：]\d{2})?\s*)?(?:\[#[ABC]\]\s*)?/,
-            '',
-          )
-          .trim();
+        return stripTaskPrefixAndMeta(
+          text.replace(lineRegex(config.keywords), '$1'),
+        );
       }
 
       kindOf(keyword: string, config: KeywordIconConfig): string | null {

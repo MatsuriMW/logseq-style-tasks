@@ -7,7 +7,7 @@ TODOseq keeps tasks interactive in Obsidian's Reader view (also called Reading m
 
 ## What You Get in Reader View
 
-With **Format task keywords** enabled, keywords such as `TODO`, `DOING` and `DONE` are bold and use your theme's accent color. Completed and archived keywords keep only a faint version of that accent, and their task titles fade into heavily muted text with strikethrough. Archived tasks fade further than completed ones. Priority badges on those lines mute to neutral chips too. SCHEDULED, DEADLINE, CLOSED and STARTED lines get their own styling.
+With **Format task keywords** enabled, keywords such as `TODO`, `DOING` and `DONE` are bold and use their status color (automatically yielding to Agent Deck when it is loaded). Completed and archived keywords keep their status hue (archived blends quieter toward the background), and their task titles fade into muted text with no strikethrough by default. Turn on **Strikethrough completed tasks** in **Settings → Logseq Style Tasks → Logseq style** if you want the line-through back; Agent Deck `🤖` records stay unstruck even when enabled. Priority badges on those lines mute to neutral chips too. SCHEDULED, DEADLINE, CLOSED and STARTED lines get their own styling.
 
 Styling stops at the date line: other paragraphs keep your theme's color and size, including markdown rendered by other plugins.
 

@@ -55,10 +55,10 @@ Palette character: **whatever the user's theme is.** TODOseq does not define a b
 
 ### TODOseq semantic mapping (theme-native)
 
-- **State keywords** (editor, reader): bold, text-safe accent (`--text-accent`, fallback `--interactive-accent`, blended 80/20 toward `--text-normal`); hover underline + `--background-modifier-hover`. Completed keywords blend 55% accent into `--background-primary`; archived keywords blend 40%. That makes them wash toward white in light themes and recede toward black in dark themes instead of gaining contrast against the page. Same bold weight in the Task List panel at `0.9em` — the panel deliberately echoes the capture font so list entries feel like the same task (same text-safe accent ink). Embedded task lists are a reporting surface, so their keywords are intentionally uncolored: `--text-normal` for active rows and the completed title ink for completed rows.
+- **State keywords** (editor, reader, panel): bold, text-safe accent (`--text-accent`, fallback `--interactive-accent`, blended 80/20 toward `--text-normal`) as the base rule; hover underline + `--background-modifier-hover`. Completed keywords blend 55% accent into `--background-primary`; archived keywords blend 40%. In Logseq Style Tasks, the `--tsq-kw` / `--tsq-ico` token layer applies a calmer per-keyword status palette at zero specificity (`:where(body:not(.tsq-agent-deck-active) ...)`) so Agent Deck and user CSS snippets always win regardless of load order. Same bold weight in the Task List panel at `0.9em` (`data-task-keyword` carries the status color). Embedded task lists are a reporting surface, so their keywords are intentionally uncolored: `--text-normal` for active rows and the completed title ink for completed rows.
 - **Priority A / B / C badges:** A `--color-red`, B `--interactive-accent`, C muted border + `--text-muted`; completed rows replace any badge fill with the muted border chip, archived rows use a hollow faint chip
 - **Date rails:** 3px left border + low-alpha `color-mix` fill — overdue red, today orange, soon green, closed muted
-- **Completed tasks:** title ink is `--text-muted` blended 55/45 toward `--background-primary`, with line-through; the keyword is 55% accent blended into the same background and priority badges become neutral chips. Archived titles, keywords and badges fade to 40/60 or a hollow chip. The strike and quieter ink carry the recede cue, never opacity.
+- **Completed tasks:** title ink is `--text-muted` blended 55/45 toward `--background-primary`, with **no strikethrough by default** (`body.tsq-no-completed-strikethrough`; opt-in via **Strikethrough completed tasks**, while Agent Deck `🤖` records stay unstruck either way). Completed keywords retain their status hue (archived keywords blend quieter toward `--background-primary`) and priority badges become neutral chips. Archived titles fade to 40/60 and badges use a hollow chip. Never stack opacity on task text.
 - **Active-task checkbox tint:** `color-mix` of `--interactive-accent` (~33%)
 
 ### Named Rules
@@ -75,9 +75,9 @@ Palette character: **whatever the user's theme is.** TODOseq does not define a b
 
 ### Hierarchy
 
-- **Task title:** `--font-text` / `--font-text-size`; completed uses 55%-muted ink + strike, archived uses 40%-muted ink; completed rows' meta drops a further opacity step so completed clusters recede
+- **Task title:** `--font-text` / `--font-text-size`; completed uses 55%-muted ink, archived uses 40%-muted ink (no strike by default; opt-in via **Strikethrough completed tasks**); completed rows' meta drops a further opacity step so completed clusters recede
 - **Date meta (panel):** label `--font-normal` at 0.75 opacity, muted; only the value carries status color (overdue/today), at `--font-medium`; the 3px status rail + low-alpha fill carry the state
-- **Keyword:** bold, accent, ~0.85–0.9em (panel: `--font-bold` at `0.9em`, theme-relative — kept bold for capture↔list continuity); completed 55% accent over background, archived 40%; embedded-list keywords stay neutral rather than accent-coloured; heading keywords scale to 0.9em of heading size
+- **Keyword:** bold, ~0.85–0.9em (panel: `--font-bold` at `0.9em`, theme-relative — kept bold for capture↔list continuity); follows `--tsq-kw` status colors (yielding to Agent Deck and snippets) with theme-safe accent fallback; archived keywords blend quieter over `--background-primary`; embedded-list keywords stay neutral rather than status-coloured; heading keywords scale to 0.9em of heading size
 - **File info / date meta / subtask progress:** ~0.75–0.8rem, `--text-muted` or mono for counts
 - **Priority badge:** ~0.7em, `--font-medium`; neutral chip on completed rows, hollow faint chip on archived rows
 - **Empty state:** title `--font-bold` 1rem; subtitle 0.875rem muted

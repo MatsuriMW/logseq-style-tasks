@@ -26,8 +26,8 @@ DONE [#C] Fix critical bug in payment processing
 ![Editor Task Styling Example](./assets/todoseq-editor-task-styling.png){.ts-img-wide .ts-img-dark}
 ![Editor Task Styling Example](./assets/todoseq-editor-task-styling-light.png){.ts-img-wide .ts-img-light}
 
-- **State keywords** (TODO, DOING, DONE, etc.) are highlighted with bold font and your theme's accent color
-- **Completed tasks** (DONE, CANCELED, CANCELLED) keep a faint version of the keyword accent, while the task title uses heavily muted text and a line-through decoration. Archived tasks fade one step further still. A priority badge on either line becomes a neutral chip instead of keeping its priority colour.
+- **State keywords** (TODO, DOING, DONE, etc.) are highlighted with bold font and Logseq Style Tasks' calmer per-keyword status palette (including `TODO4AI`, `TOREVIEW` in misty cyan, decision states, and agent session states). When Agent Deck is loaded, its status colors automatically take priority regardless of plugin load order.
+- **Completed tasks** (DONE, CANCELED, CANCELLED) keep their status hue (or a quieter blend when archived) and muted title text, with no line-through decoration by default. Turn on **Strikethrough completed tasks** in **Settings → Logseq Style Tasks → Logseq style** to restore the line-through; Agent Deck `🤖` records remain unstruck. A priority badge on either line becomes a neutral chip instead of keeping its priority colour.
 - **Checkboxes** (when used) are synchronized with the task state
 - SCHEDULED and DEADLINE date lines are formatted with special styling (CLOSED and STARTED date lines too)
 - The styling is applied in real-time as you type

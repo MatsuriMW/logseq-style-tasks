@@ -23,7 +23,7 @@ import {
   type TaskUpdateOutcome,
 } from '../../services/task-update-coordinator';
 import { getTableCellIndex } from '../../utils/task-line-utils';
-import { markAgentDeckRecords } from '../../utils/agent-deck-records';
+import { markAgentDeckRecords } from '../../logseq-style/agent-deck-interop';
 import { resolveDependencyMarker } from '../components/dependency-marker';
 import { getIssueKindLabel } from '../components/task-issues';
 import { ReaderPriorityPills } from './reader-priority-pills';
@@ -225,6 +225,19 @@ export class ReaderViewFormatter {
 
       // Agent Deck 的 AI 自动记录带 🤖：完成态不叠删除线（CSS 按这个类抵消）
       markAgentDeckRecords(element);
+
+      // Mark completed/archived checkbox rows so native Obsidian is-checked
+      // strikethrough only yields for keyword tasks, not plain `- [x]` items.
+      for (const kw of Array.from(
+        element.querySelectorAll(
+          '.todoseq-completed-keyword, .todoseq-archived-keyword',
+        ),
+      )) {
+        const taskItem = kw.closest('li.task-list-item');
+        if (taskItem instanceof HTMLElement) {
+          taskItem.classList.add('todoseq-completed-task-line');
+        }
+      }
 
       // Process priority pills in task lines
       this.processPriorityPills(element);

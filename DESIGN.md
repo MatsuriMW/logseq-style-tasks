@@ -6,15 +6,17 @@ description: Obsidian plugin UI design system. Theme-native Operate surface; doc
 # Design System: TODOseq (plugin UI)
 
 <!-- impeccable:design-map -->
+
 Name: TODOseq
 North Star: "Theme-native Operate"
 Rules:
+
 - The Two-World Rule. Never port docs brand chrome into the plugin.
 - The Theme-Variable Rule. Prefer an Obsidian variable over a literal; use safe fallbacks only where a variable may be absent.
 - The No-Second-Accent Rule. Accent in plugin chrome is `--interactive-accent`.
 - The No-Hardcoded-Brand Rule. No Journal Violet, no `#6D28D9` / `#7C3AED` brand pair, no `--ts-*` in plugin styles or view chrome.
 - The Inherit-Type Rule. Never override theme font stacks.
-Don't:
+  Don't:
 - Don't invent a brand-colored search pill or floating glass filter UI
 - Don't hardcode Journal Violet or any `--ts-*` docs token in plugin CSS.
 - Don't paint task UI with fixed marketing hexes for TODO/DOING/DONE.
@@ -22,18 +24,18 @@ Don't:
 - Don't break mobile: no hover-only affordances, no tiny targets, no desktop-only overlays without `.is-mobile` handling.
 - Don't restyle native editor chrome beyond task keyword/date decorations.
 - Don't apply docs-site composition rules (CTA hierarchy, media lift, Inter display type) to plugin UI.
-Do:
+  Do:
 - Do style everything with Obsidian theme variables and component classes first; add TODOseq-specific CSS only for task semantics the shell does not provide.
 - Do keep search consistent with Obsidian search UX (input classes, clear, match case, suggestions, history, saved searches).
 - Do keep context menus on the intentional `BaseDialog` shell, styled as Obsidian `.menu` (icons, keyboard nav, mobile long-press).
 - Do preserve theme under custom themes and light/dark — including accent, tags, hover, and focus.
 - Do prioritize scanability and performance in the Task List (density, virtualization-friendly rows, no heavy shadows).
 - Do test desktop and mobile (`.is-mobile`) behaviors for any new interactive chrome.
-Components (5): Search (Obsidian-consistent), Task list rows, Context menus, Embedded task lists, Settings & dialogs
-Map: styles.css
-Map: docs/DESIGN.md
-Map: docs/
-Full: DESIGN.full.md (read a section when you need its detail)
+  Components (5): Search (Obsidian-consistent), Task list rows, Context menus, Embedded task lists, Settings & dialogs
+  Map: styles.css
+  Map: docs/DESIGN.md
+  Map: docs/
+  Full: DESIGN.full.md (read a section when you need its detail)
 
 ## Colors
 
@@ -41,26 +43,26 @@ Palette character: **theme-owned**. TODOseq defines no fixed brand palette insid
 
 ### Authority variables
 
-| Role | Obsidian variable | TODOseq use |
-| --- | --- | --- |
-| Primary ink | `--text-normal` | Task text, titles, labels |
-| Secondary and faint ink | `--text-muted`, `--text-faint` | Paths, dates, meta, quiet labels |
-| Accent ink | `--text-accent` (fallback `--interactive-accent`) | Keywords, accent text |
-| Interactive accent | `--interactive-accent` (fallback `#7f6df2`) | Focus rings, hover washes, checkbox tint, priority B |
-| On-accent ink | `--text-on-accent` | Filled priority badges |
-| Links | `--link-color` | In-text task links |
-| Surfaces | `--background-primary`, `--background-secondary` | Panel, drag overlay, embedded well |
-| State fills | `--background-modifier-hover`, `--background-modifier-active`, `--background-modifier-selection` | Hover, pressed, selection |
-| Borders and focus | `--background-modifier-border`, `--background-modifier-border-focus` | Hairlines, focus outlines |
-| Semantic | `--color-red`, `--color-orange`, `--color-green`, `--error-color`, `--text-warning` | Overdue, today and soon dates; priority A; validation |
-| Tags | `--tag-background`, `--tag-color`, `--tag-radius`, `--tag-*` | Full native Obsidian tag chip styling |
+| Role                    | Obsidian variable                                                                                | TODOseq use                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| Primary ink             | `--text-normal`                                                                                  | Task text, titles, labels                             |
+| Secondary and faint ink | `--text-muted`, `--text-faint`                                                                   | Paths, dates, meta, quiet labels                      |
+| Accent ink              | `--text-accent` (fallback `--interactive-accent`)                                                | Keywords, accent text                                 |
+| Interactive accent      | `--interactive-accent` (fallback `#7f6df2`)                                                      | Focus rings, hover washes, checkbox tint, priority B  |
+| On-accent ink           | `--text-on-accent`                                                                               | Filled priority badges                                |
+| Links                   | `--link-color`                                                                                   | In-text task links                                    |
+| Surfaces                | `--background-primary`, `--background-secondary`                                                 | Panel, drag overlay, embedded well                    |
+| State fills             | `--background-modifier-hover`, `--background-modifier-active`, `--background-modifier-selection` | Hover, pressed, selection                             |
+| Borders and focus       | `--background-modifier-border`, `--background-modifier-border-focus`                             | Hairlines, focus outlines                             |
+| Semantic                | `--color-red`, `--color-orange`, `--color-green`, `--error-color`, `--text-warning`              | Overdue, today and soon dates; priority A; validation |
+| Tags                    | `--tag-background`, `--tag-color`, `--tag-radius`, `--tag-*`                                     | Full native Obsidian tag chip styling                 |
 
 ### Task color mapping
 
-- **State keywords:** bold accent mixed 80/20 toward `--text-normal` (`--text-accent`, fallback `--interactive-accent`), with hover underline and `--background-modifier-hover`. Completed keywords blend 55% accent into `--background-primary`; archived keywords blend 40%. Embedded-list keywords stay `--text-normal` (completed uses the completed ink) because that surface reports tasks instead of capturing them.
+- **State keywords:** bold accent mixed 80/20 toward `--text-normal` (`--text-accent`, fallback `--interactive-accent`), with hover underline and `--background-modifier-hover`. Completed keywords blend 55% accent into `--background-primary`; archived keywords blend 40%. In Logseq Style Tasks, a calmer per-keyword status palette (`--tsq-kw` / `--tsq-ico`) applies across editor, reading view, and Task List panel rows (`data-task-keyword`) at zero specificity (`:where(body:not(.tsq-agent-deck-active) ...)`), so Agent Deck and user CSS snippets always take priority regardless of load order. Embedded-list keywords stay `--text-normal` (completed uses the completed ink) because that surface reports tasks instead of capturing them.
 - **Priority badges:** A uses `--color-red`; B uses `--interactive-accent`; C uses `--background-modifier-border` with `--text-muted`. Completed rows replace the fill with a neutral muted chip; archived rows use `--background-primary` with `--text-faint` and an inset border.
 - **Date rails:** 3px left border plus low-alpha `color-mix` fill. Overdue is red, today orange, soon green, and closed muted; `LATER` and default dates use accent-based fill. Only the date value carries status color.
-- **Completion depth:** completed title ink is `--text-muted` blended 55% into `--background-primary` with line-through; archived title ink uses 40%. The strike and quieter ink carry the recede cue; do not use opacity on task text. Completed meta dims to 0.75 opacity.
+- **Completion depth:** completed title ink is `--text-muted` blended 55% into `--background-primary` and archived title ink uses 40%, with **no strikethrough by default** (`body.tsq-no-completed-strikethrough`). Users can opt back into line-through via **Strikethrough completed tasks**; Agent Deck `🤖` records stay unstruck even when enabled. The quieter ink carries the recede cue; do not use opacity on task text. Completed meta dims to 0.75 opacity.
 - **Active checkbox tint:** `color-mix` of `--interactive-accent` at 33%.
 
 ### Named Rules
@@ -81,7 +83,7 @@ Palette character: **theme-owned**. TODOseq defines no fixed brand palette insid
 
 ### Hierarchy
 
-- **Task title:** `--font-text` / `--font-text-size`, line-height `--line-height-tight` (fallback 1.4). Panel rows use 0.9em; main-tab rows use 1em. Completed and archived titles recede with the ink washes and line-through.
+- **Task title:** `--font-text` / `--font-text-size`, line-height `--line-height-tight` (fallback 1.4). Panel rows use 0.9em; main-tab rows use 1em. Completed and archived titles recede with the ink washes (no line-through by default; opt-in via **Strikethrough completed tasks**).
 - **State keyword:** `--font-bold`. Panel keywords track task text at 0.9em of theme text size; main-tab and editor live-preview keywords use 0.9em of their surrounding task or heading text; source mode keeps inherited size.
 - **Date and task meta:** labels use `--font-normal` at 0.75 opacity; status values use `--font-medium`; file info and dates use `--font-ui-small` or `--font-ui-smaller`; subtask counts and source chips use `--font-monospace`.
 - **Priority badge:** `--font-medium` at 0.7em, line-height 1.4.
@@ -112,7 +114,7 @@ Palette character: **theme-owned**. TODOseq defines no fixed brand palette insid
 - **Shape and layout:** relative row with `--size-2-1` vertical padding and `--size-2-2` left inset; `--radius-s`; hover fill sits on an inset `::before` layer; a 1px `--background-modifier-border` separator is inset by `--radius-s`; `content-visibility: auto` keeps long lists performance-friendly.
 - **Hover, focus, active:** hover `--background-modifier-hover` (100ms ease); controls use 2px `--background-modifier-border-focus`; keyword focus uses 2px `--interactive-accent` (fallback `#7f6df2`), 2px offset, and a 20% accent ring. Active checkbox tint is 33% accent.
 - **Row contents:** checkbox, clickable keyword, priority badge, tags with full `--tag-*` styling, date rails, and muted path/source meta; source chip uses mono at 0.65 opacity.
-- **Completed and archived:** title and keyword use the 55%/40% washes and line-through; priority badges become neutral on completed rows and hollow faint chips on archived rows; completed meta dims to 0.75 opacity.
+- **Completed and archived:** title uses the 55%/40% muted washes and keywords keep their status hue (archived blends quieter), with no line-through by default (opt-in via **Strikethrough completed tasks**); priority badges become neutral on completed rows and hollow faint chips on archived rows; completed meta dims to 0.75 opacity.
 - **Empty state:** dashed `--background-modifier-border` well with `--radius-l`, a subtle `--background-secondary` wash, 1rem bold title, and 0.875rem muted subtitle.
 
 ### Context menus

@@ -9,11 +9,11 @@
  *   - DOING review the PR   ← keeps its own keyword
  */
 
+import { BOLD_TIME_STAMP_REGEX } from './syntax';
+
 const HEAD =
   /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+(?:\*\*)?todos(?:\*\*)?\s*(?:[:：]|$)/i;
 const ITEM = /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+)(.*)$/;
-// A bold time stamp such as **07:37** may sit between the marker and the text
-const TIME_STAMP = /^\*\*\d{1,2}[:：]\d{2}\*\*\s*/;
 const MARKER_WITH_TIME =
   /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+(?:\*\*\d{1,2}[:：]\d{2}\*\*\s*)?)/;
 // Log lines written under a task by other tools are not tasks
@@ -35,7 +35,7 @@ function startsWithKeyword(text: string, keywords: string[]): boolean {
 
 /** Whether the text after a list marker would become an implicit TODO */
 function isPlainEntry(rest: string, keywords: string[]): boolean {
-  const text = rest.replace(TIME_STAMP, '');
+  const text = rest.replace(BOLD_TIME_STAMP_REGEX, '');
   return (
     !!text.trim() &&
     !/^\[.\](\s|$)/.test(text) &&

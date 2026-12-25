@@ -431,6 +431,7 @@ describe('task-row-badges', () => {
 
     expect(span.className).toBe('todo-task-keyword');
     expect(span.textContent).toBe('DOING');
+    expect(span.getAttribute('data-task-keyword')).toBe('DOING');
     expect(span.getAttribute('role')).toBe('button');
     expect(span.getAttribute('tabindex')).toBe('0');
     expect(span.getAttribute('aria-checked')).toBe('false');

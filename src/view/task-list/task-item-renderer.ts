@@ -540,6 +540,7 @@ export class TaskItemRenderer {
     ) as HTMLSpanElement;
     if (keywordBtn) {
       keywordBtn.textContent = task.state;
+      keywordBtn.setAttribute('data-task-keyword', task.state.toUpperCase());
       keywordBtn.setAttribute('aria-checked', String(task.completed));
     }
 
@@ -570,6 +571,7 @@ export class TaskItemRenderer {
           cls: 'todo-task-keyword',
         });
         newKeywordSpan.setText(keywordState);
+        newKeywordSpan.setAttr('data-task-keyword', keywordState.toUpperCase());
         newKeywordSpan.setAttr('role', 'button');
         newKeywordSpan.setAttr('tabindex', '0');
         newKeywordSpan.setAttr('aria-checked', keywordAriaChecked);

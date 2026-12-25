@@ -1626,3 +1626,13 @@ The only documented exceptions are three `EditorController` service→view impor
 ## Batch search context
 
 `Search.filterTasks` builds one per-pass context. State-group aliases (`state:active`, `state:waiting`, and so on) resolve once through `KeywordManager` into exact/lowercase sets, passed down through `filterTasksByNode`, `evaluateSync`, and `evaluateStateFilter`; rows only do set membership. The same context owns the `SearchTextCache` used for folded values and phrase patterns, so repeated query leaves, shared paths and repeated tags are folded once per pass. Per-row `Search.evaluate` creates a minimal context per call, and every batch rebuilds its context, so settings edits, custom keywords, renames and text edits are visible on the next pass without invalidation. `collectEngineResolutions` remains the separate batch seam for property-engine filters.
+
+## Logseq Style Tasks subsystem (`src/logseq-style/`)
+
+Fork-specific features are isolated under `src/logseq-style/` so upstream TODOseq files only carry small integration hooks:
+
+- **`LogseqStyle` (`index.ts`)**: Single lifecycle facade registered by `PluginLifecycleManager`. Tracks the last applied presentation/parsing flags, refreshes editor decorations, reader view, or vault scan reactively when those settings change, and exposes `destroy()` (drained by `PluginLifecycleManager.registerDisposals()` on unload).
+- **`LogseqPresentationController` (`presentation.ts`)**: Synchronizes `body.tsq-no-completed-strikethrough` (default on, controlled by `completedTaskStrikethrough`) and `body.tsq-agent-deck-active` across the main window and Obsidian pop-out windows, re-checking on `onLayoutReady` and `css-change`.
+- **`agent-deck-interop.ts`**: Centralizes Agent Deck integration — detecting whether `agent-deck` is loaded/enabled (`isAgentDeckLoaded`) and tagging `🤖` auto-records (`todoseq-agent-record`) so they stay unstruck even when completed strikethrough is turned on.
+- **`syntax.ts`**: Shared regex escaping, longest-first keyword alternation caching, and task-line prefix/timestamp/priority stripping reused by `keyword-icons.ts`, `sounds.ts`, `priority.ts`, and `todos-parent.ts`.
+- **Layered stylesheet (`styles.css`)**: Fork rules at the bottom of `styles.css` sit in four layers: (1) strikethrough suppression under `body.tsq-no-completed-strikethrough` plus `.todoseq-agent-record`, (2) `--tsq-kw` color resolution placed after upstream's `(0,3,0)` completed/archived rules, (3) zero-specificity `:where(body:not(.tsq-agent-deck-active) ...)` fallback palette so Agent Deck and user CSS snippets always win regardless of load order, and (4) keyword icon layout and one-shot animations.

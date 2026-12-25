@@ -34,7 +34,7 @@ import { KeywordManager } from '../../utils/keyword-manager';
 import {
   AGENT_DECK_RECORD_CLASS,
   isAgentDeckRecord,
-} from '../../utils/agent-deck-records';
+} from '../../logseq-style/agent-deck-interop';
 import {
   parseTableCells,
   isTableRow,
@@ -564,6 +564,24 @@ export class TaskKeywordDecorator {
           const startPos = line.from + keywordStart;
           const endPos = line.from + keywordEnd;
 
+          const isCompleted = KeywordManager.isCompletedKeyword(
+            keyword,
+            this.settings,
+          );
+          const isArchived = KeywordManager.isArchivedKeyword(
+            keyword,
+            this.settings,
+          );
+          // Mark completed/archived lines before adding widget/mark decorations
+          // at startPos so RangeSetBuilder remains strictly sorted by offset.
+          if (isCompleted || isArchived) {
+            builder.add(
+              line.from,
+              line.from,
+              Decoration.line({ class: 'todoseq-completed-task-line' }),
+            );
+          }
+
           // A status glyph belongs to the keyword, so it is drawn immediately
           // before the keyword mark. A point decoration must also be added
           // before a mark that starts at the same offset, or RangeSetBuilder
@@ -606,12 +624,12 @@ export class TaskKeywordDecorator {
           let cssClasses = 'todoseq-keyword-formatted';
 
           // Add completed keyword class for strikethrough styling on the keyword itself
-          if (KeywordManager.isCompletedKeyword(keyword, this.settings)) {
+          if (isCompleted) {
             cssClasses += ' todoseq-completed-keyword';
           }
 
           // Add archived keyword class for muted styling on the keyword itself
-          if (KeywordManager.isArchivedKeyword(keyword, this.settings)) {
+          if (isArchived) {
             cssClasses += ' todoseq-archived-keyword';
           }
 
@@ -660,7 +678,7 @@ export class TaskKeywordDecorator {
           );
 
           // Add separate span for task text in completed tasks
-          if (KeywordManager.isCompletedKeyword(keyword, this.settings)) {
+          if (isCompleted) {
             // Calculate task text position (text after keyword)
             const taskTextStart = line.from + keywordEnd;
             const taskTextEnd = line.to; // End of line
@@ -681,7 +699,7 @@ export class TaskKeywordDecorator {
           }
 
           // Add separate span for task text in archived tasks
-          if (KeywordManager.isArchivedKeyword(keyword, this.settings)) {
+          if (isArchived) {
             // Calculate task text position (text after keyword)
             const taskTextStart = line.from + keywordEnd;
             const taskTextEnd = line.to; // End of line

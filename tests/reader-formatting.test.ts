@@ -2932,6 +2932,39 @@ describe('ReaderViewFormatter', () => {
       expect(element.querySelector('.todoseq-keyword-formatted')).toBeNull();
       mockPlugin.settings.formatTaskKeywords = true;
     });
+    test('should mark completed checkbox list items with todoseq-completed-task-line', () => {
+      formatter.registerPostProcessor();
+      const callback =
+        mockPlugin.registerMarkdownPostProcessor.mock.calls[
+          mockPlugin.registerMarkdownPostProcessor.mock.calls.length - 1
+        ][0];
+      const element = activeDocument.createElement('div');
+      const ul = activeDocument.createElement('ul');
+      const li = el('li', undefined, 'task-list-item is-checked');
+      const cb = activeDocument.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'task-list-item-checkbox';
+      cb.checked = true;
+      li.appendChild(cb);
+      li.appendChild(activeDocument.createTextNode(' DONE checkbox task'));
+      const plainLi = el('li', undefined, 'task-list-item is-checked');
+      const plainCb = activeDocument.createElement('input');
+      plainCb.type = 'checkbox';
+      plainCb.className = 'task-list-item-checkbox';
+      plainCb.checked = true;
+      plainLi.appendChild(plainCb);
+      plainLi.appendChild(activeDocument.createTextNode(' plain checked item'));
+      ul.append(li, plainLi);
+      element.appendChild(ul);
+      activeDocument.body.appendChild(element);
+
+      callback(element, { sourcePath: 'test.md' });
+
+      expect(li.classList.contains('todoseq-completed-task-line')).toBe(true);
+      expect(plainLi.classList.contains('todoseq-completed-task-line')).toBe(
+        false,
+      );
+    });
   });
 
   describe('findTaskForCheckbox', () => {

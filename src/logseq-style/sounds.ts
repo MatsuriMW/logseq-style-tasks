@@ -1,6 +1,12 @@
 import { editorInfoField, TAbstractFile, TFile } from 'obsidian';
 import { EditorView, ViewUpdate } from '@codemirror/view';
 import type TodoTracker from '../main';
+import {
+  BOLD_TIME_STAMP_REGEX,
+  createKeywordRegexCache,
+  INLINE_PRIORITY_REGEX,
+  INLINE_TIME_RANGE_REGEX,
+} from './syntax';
 
 /**
  * Task state sounds: a short synthesized cue whenever a task's keyword
@@ -96,6 +102,10 @@ const VOLUME = 0.1;
 const KEYWORD_CUE: Record<string, string> = {
   TODO: 'TODO',
   LATER: 'TODO',
+  TODO4AI: 'TODO',
+  TODOFORAI: 'TODO',
+  TODO2AI: 'TODO',
+  TODOTOAI: 'TODO',
   DOING: 'DOING',
   NOW: 'DOING',
   'IN-PROGRESS': 'DOING',
@@ -138,7 +148,6 @@ const RANK = [
   'CLEAR',
 ];
 
-const STAMP = /^\*\*\d{1,2}[:：]\d{2}\*\*\s*/; // bold **07:37** time stamp
 const CHECKBOX = /^\[([ xX/-])\]\s*/;
 const LOG_LINE = /^(?:⏱|🔗|💬)/u; // log lines written by other tools
 
@@ -177,8 +186,9 @@ export function playCue(name: string): void {
 export class TaskSounds {
   private snapshots = new Map<string, Map<string, string | null>>();
   private heard = new Map<string, { to: string; at: number }>();
-  private cachedKeywords = '';
-  private keywordRegex: RegExp | null = null;
+  private readonly getKeywordRegex = createKeywordRegexCache(
+    (alternation) => new RegExp(`^(${alternation})(?=\\s|$)\\s*`),
+  );
 
   constructor(private plugin: TodoTracker) {}
 
@@ -199,23 +209,29 @@ export class TaskSounds {
     );
   }
 
+  clearCache(): void {
+    this.snapshots.clear();
+    this.heard.clear();
+  }
+
+  destroy(): void {
+    this.clearCache();
+    if (audio) {
+      try {
+        void audio.close();
+      } catch {
+        // Ignore close errors in environments without audio hardware
+      }
+      audio = null;
+    }
+  }
+
   private get enabled(): boolean {
     return this.plugin.settings.taskSounds;
   }
 
   private keywords(): RegExp {
-    const keywords = this.plugin.keywordManager.getAllKeywords();
-    const key = keywords.join('|');
-    if (!this.keywordRegex || key !== this.cachedKeywords) {
-      this.cachedKeywords = key;
-      const alternation = keywords
-        .slice()
-        .sort((a, b) => b.length - a.length)
-        .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        .join('|');
-      this.keywordRegex = new RegExp(`^(${alternation})(?=\\s|$)\\s*`);
-    }
-    return this.keywordRegex;
+    return this.getKeywordRegex(this.plugin.keywordManager.getAllKeywords());
   }
 
   /** A line's keyword and its text without keyword, time and priority */
@@ -223,7 +239,7 @@ export class TaskSounds {
     let s = raw
       .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
       .replace(/^\s+/, '')
-      .replace(STAMP, '');
+      .replace(BOLD_TIME_STAMP_REGEX, '');
     let keyword = '';
     const cb = CHECKBOX.exec(s);
     if (cb) {
@@ -244,9 +260,9 @@ export class TaskSounds {
     }
     // A time or priority after the keyword changes with the state, it isn't text
     s = s
-      .replace(/^\[#[ABC]\]\s*/, '')
-      .replace(/^\d{1,2}[:：]\d{2}(?:\s*[-–~～]\s*\d{1,2}[:：]\d{2})?\s*/, '')
-      .replace(/^\[#[ABC]\]\s*/, '')
+      .replace(INLINE_PRIORITY_REGEX, '')
+      .replace(INLINE_TIME_RANGE_REGEX, '')
+      .replace(INLINE_PRIORITY_REGEX, '')
       .trim();
     if (!s || LOG_LINE.test(s)) return null;
     return { keyword, body: s };
