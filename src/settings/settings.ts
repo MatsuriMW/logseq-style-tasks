@@ -439,7 +439,13 @@ export class TodoTrackerSettingTab extends PluginSettingTab {
           {
             name: 'Default sort order',
             desc: 'Whether the task list opens in ascending or descending order.',
-            aliases: ['sort', 'direction', 'ascending', 'descending', 'reverse'],
+            aliases: [
+              'sort',
+              'direction',
+              'ascending',
+              'descending',
+              'reverse',
+            ],
             control: {
               type: 'dropdown',
               key: 'defaultSortOrder',

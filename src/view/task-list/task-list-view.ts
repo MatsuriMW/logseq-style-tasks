@@ -37,7 +37,11 @@ import { TaskListRenderer } from './task-list-renderer';
 import { TaskListKeyboardInset } from './task-list-keyboard-inset';
 import { SavedSearchesController } from './saved-searches';
 
-export type { TaskListViewMode, SortMethod, SortOrder } from './task-list-filter';
+export type {
+  TaskListViewMode,
+  SortMethod,
+  SortOrder,
+} from './task-list-filter';
 
 export class TaskListView extends ItemView {
   static viewType = 'todoseq-view';

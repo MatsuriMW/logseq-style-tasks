@@ -47,6 +47,7 @@ Every addition can be turned off in **Settings → Logseq Style Tasks → Logseq
 - **Click a keyword to open its note** (optional). Instead of changing the state, a click opens `Keyword queries/DOING.md`, created from a template the first time. The default template is an embedded task list of every task in that state.
 - **Fractions are progress.** A standalone `2/3` on a task line is progress, not February 3rd.
 - **Keyword tooltip** can be turned off.
+- **Sort order (ascending / descending).** Toggle direction right next to the Task List sort dropdown, pick a default in **Settings → Logseq Style Tasks → Task list → Default sort order**, save it in Saved Searches, or use `sort-order: desc` in embedded `todoseq` code blocks. In descending file-path mode, tasks inside the same note stay top-to-bottom; undated, unprioritized, and null-urgency tasks always stay at the end.
 
 ## Installing
 
@@ -68,7 +69,7 @@ For everything inherited from TODOseq (keywords, Task List, search, dates, embed
 
 ## Maintenance
 
-This fork follows upstream. When TODOseq releases a new version (for example 0.22.x), it is merged in. The fork has its own version numbers starting at 1.0.0; each release note says which TODOseq version it is based on. 1.0.0 is based on TODOseq 0.21.2. If a feature from here is adopted by TODOseq, it is removed from the fork.
+This fork follows upstream. When TODOseq releases a new version (for example 0.22.x), it is merged in. The fork has its own version numbers starting at 1.0.0; each release note says which TODOseq version it is based on. 1.1.0 is based on TODOseq 0.25.0. If a feature from here is adopted by TODOseq, it is removed from the fork.
 
 Bugs in the additions above: [report here](https://github.com/MatsuriMW/logseq-style-tasks/issues). Bugs that also happen in TODOseq: please report them [upstream](https://github.com/scross01/obsidian-todoseq/issues).
 

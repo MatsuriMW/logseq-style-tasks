@@ -1,6 +1,6 @@
 {
   "name": "logseq-style-tasks",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Logseq Style Tasks: keyword tasks for Logseq-style journals, a fork of TODOseq",
   "license": "MIT",
   "author": "MatsuriMW (fork of TODOseq by Stephen Cross)",

@@ -277,7 +277,8 @@ export class SavedSearchDialog {
         viewMode: (viewModeSelect.value || undefined) as
           TaskListViewMode | undefined,
         sortMethod: (sortSelect.value || undefined) as SortMethod | undefined,
-        sortOrder: (sortOrderSelect.value || undefined) as SortOrder | undefined,
+        sortOrder: (sortOrderSelect.value || undefined) as
+          SortOrder | undefined,
         futureTaskSorting: (futureSelect.value || undefined) as
           TodoTrackerSettings['futureTaskSorting'] | undefined,
         matchCase:

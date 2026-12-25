@@ -2766,7 +2766,12 @@ describe('Keyword Sort Feature', () => {
             undefined,
             'asc',
           );
-          expect(asc.map((t) => t.path)).toEqual(['c.md', 'a.md', 'd.md', 'b.md']);
+          expect(asc.map((t) => t.path)).toEqual([
+            'c.md',
+            'a.md',
+            'd.md',
+            'b.md',
+          ]);
 
           const desc = sortTasksWithThreeBlockSystem(
             tasks,
