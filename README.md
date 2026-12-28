@@ -70,7 +70,7 @@ For everything inherited from TODOseq (keywords, Task List, search, dates, embed
 
 ## Maintenance
 
-This fork follows upstream. When TODOseq releases a new version (for example 0.22.x), it is merged in. The fork has its own version numbers starting at 1.0.0; each release note says which TODOseq version it is based on. 1.2.0 is based on TODOseq 0.25.0. If a feature from here is adopted by TODOseq, it is removed from the fork.
+This fork follows upstream. When TODOseq releases a new version (for example 0.22.x), it is merged in. The fork has its own version numbers starting at 1.0.0; each release note says which TODOseq version it is based on. 1.2.1 is based on TODOseq 0.25.0. If a feature from here is adopted by TODOseq, it is removed from the fork.
 
 Bugs in the additions above: [report here](https://github.com/MatsuriMW/logseq-style-tasks/issues). Bugs that also happen in TODOseq: please report them [upstream](https://github.com/scross01/obsidian-todoseq/issues).
 

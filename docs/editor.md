@@ -202,6 +202,8 @@ The editor adds a few things Reader view does not have:
 
 A valid task keyword is styled as soon as you type it, which confirms TODOseq recognizes the line.
 
+Editor decoration refreshes preserve active input-method (IME) compositions: if a refresh is requested while you are composing text (for example typing Chinese pinyin on indented lines or numbered lists), it waits until composition finishes before updating decorations. Toggling **Format task keywords** or **Keyword icons** updates open editors immediately once composition is idle.
+
 ### Code Block Styling
 
 With **Include tasks inside code blocks** enabled, keywords inside code blocks are styled too. This applies in Edit mode only; Reader view always shows code blocks without task formatting.
@@ -301,4 +303,4 @@ If the recognized date has no line of its own yet, the first existing date line 
 
 ## Disabling or reloading the plugin
 
-Turning the plugin off or reloading it removes the editor interactions it added, including the right-click keyword menu, and cancels delayed task updates that have not run yet. A file write already in progress is not rolled back.
+Turning the plugin off or reloading it removes the editor interactions it added, including the right-click keyword menu, cancels delayed task updates that have not run yet, and clears any pending post-composition decoration refreshes. A file write already in progress is not rolled back.
