@@ -1,5 +1,4 @@
-import { Plugin, MarkdownView, Platform, Notice, TFile } from 'obsidian';
-import { EditorView } from '@codemirror/view';
+import { Plugin, MarkdownView, Notice, TFile } from 'obsidian';
 import { Task } from './types/task';
 import { TaskListView } from './view/task-list/task-list-view';
 import {
@@ -402,45 +401,6 @@ export default class TodoTracker extends Plugin {
 
   // Force refresh of editor decorations in all visible markdown editors
   public refreshVisibleEditorDecorations(): void {
-    // Get all visible markdown editors
-    const leaves = this.app.workspace.getLeavesOfType('markdown');
-    let refreshed = false;
-
-    for (const leaf of leaves) {
-      const view = leaf.view;
-      if (view instanceof MarkdownView && view.editor) {
-        // Force the editor to refresh its decorations by triggering a viewport change
-        const editorView = (view.editor as { cm?: EditorView })?.cm;
-        if (editorView && typeof editorView.requestMeasure === 'function') {
-          // Request a measurement update which will trigger decoration refresh
-          editorView.requestMeasure();
-          refreshed = true;
-        }
-
-        // Additional force refresh: trigger a viewport change to ensure decorations are re-evaluated
-        if (editorView && typeof editorView.dispatch === 'function') {
-          // Dispatch a dummy transaction to force re-render and clear any stacked decorations
-          editorView.dispatch({
-            selection: editorView.state.selection,
-          });
-
-          // Force a second update to ensure decorations are properly applied/removed
-          window.setTimeout(() => {
-            if (editorView && typeof editorView.requestMeasure === 'function') {
-              editorView.requestMeasure();
-            }
-          }, 0);
-          refreshed = true;
-        }
-      }
-    }
-
-    // Mobile fallback: trigger layout change if no decorations were refreshed
-    // On mobile, CodeMirror APIs may not work reliably, so we trigger a full layout refresh
-    if (Platform.isMobile && !refreshed) {
-      window.setTimeout(() => {
-        this.app.workspace.trigger('layout-change');
-      }, 50);
-    }
+    this.uiManager?.refreshVisibleEditorDecorations();
   }
 }

@@ -47,6 +47,7 @@ import {
   isDrawerEndLine,
   splitTrailingBlockAnchor,
 } from '../../utils/block-anchor';
+import { hasRefreshEditorDecorationsEffect } from './editor-decoration-refresh';
 
 /**
  * Cached regex for priority tokens with global flag.
@@ -1397,13 +1398,17 @@ export class TaskKeywordPluginView {
       return;
     }
 
+    const hasRefreshEffect = hasRefreshEditorDecorationsEffect(update);
+
     // Recreate decorations when document changes, viewport changes, settings have changed,
     // selection changes (for cursor proximity detection of priority pills),
+    // when an explicit refresh effect arrives,
     // or when switching between Source mode and Live Preview mode
     if (
       update.docChanged ||
       update.viewportChanged ||
       update.selectionSet ||
+      hasRefreshEffect ||
       this.settingsDetector.hasChanged(this.settings) ||
       this.hasModeChanged(update.view)
     ) {
@@ -1416,7 +1421,7 @@ export class TaskKeywordPluginView {
     // Trigger on doc/selection changes — Obsidian re-renders tables on cursor
     // movement between cells, which destroys previously styled spans.
     // NOT on viewportChanged (scroll) — that would re-style on every scroll tick.
-    if (update.docChanged || update.selectionSet) {
+    if (update.docChanged || update.selectionSet || hasRefreshEffect) {
       this.scheduleTableTaskCellStyling(update.view);
     }
   }

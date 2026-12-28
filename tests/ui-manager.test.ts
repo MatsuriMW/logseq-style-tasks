@@ -920,4 +920,22 @@ describe('UIManager', () => {
       );
     });
   });
+
+  describe('refreshVisibleEditorDecorations', () => {
+    it('delegates to EditorDecorationRefresher and disposes it on cleanup()', () => {
+      const refresher = (uiManager as any).editorDecorationRefresher;
+      const refreshSpy = jest
+        .spyOn(refresher, 'refreshVisibleEditors')
+        .mockImplementation(() => undefined);
+      const disposeSpy = jest
+        .spyOn(refresher, 'dispose')
+        .mockImplementation(() => undefined);
+
+      uiManager.refreshVisibleEditorDecorations();
+      expect(refreshSpy).toHaveBeenCalledWith(pluginMock.app);
+
+      uiManager.cleanup();
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+    });
+  });
 });

@@ -4,6 +4,7 @@ import type TodoTracker from './main';
 import { taskKeywordPlugin } from './view/editor-extensions/task-formatting';
 import { dateAutocompleteExtension } from './view/editor-extensions/date-autocomplete';
 import { propertyDrawerFoldExtension } from './view/editor-extensions/property-drawer-fold';
+import { EditorDecorationRefresher } from './view/editor-extensions/editor-decoration-refresh';
 import { parseTableCells, getTableCellIndex } from './utils/task-line-utils';
 import { TaskListView } from './view/task-list/task-list-view';
 import { getStateTransitionManager } from './services/task-update-coordinator';
@@ -16,6 +17,7 @@ export class UIManager {
   // Cache for table cell lookups: compositeKey (keyword|cellIndex) -> line number
   private tableLineCache: Map<string, number> | null = null;
   private tableLineCacheDoc: unknown = null;
+  private editorDecorationRefresher = new EditorDecorationRefresher();
 
   constructor(private plugin: TodoTracker) {}
 
@@ -758,6 +760,13 @@ export class UIManager {
   }
 
   /**
+   * Refresh decorations in all visible markdown editors without disturbing IME.
+   */
+  refreshVisibleEditorDecorations(): void {
+    this.editorDecorationRefresher.refreshVisibleEditors(this.plugin.app);
+  }
+
+  /**
    * Setup task keyword context menu
    */
   setupTaskKeywordContextMenu(): void {
@@ -1121,6 +1130,9 @@ export class UIManager {
 
     // Clear any pending timeouts and mouse handlers
     this.cancelPendingClick();
+
+    // Cancel any deferred editor decoration refreshes and composition listeners
+    this.editorDecorationRefresher.dispose();
 
     // Clear editor decorations
     this.clearEditorDecorations();
