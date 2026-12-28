@@ -1,6 +1,6 @@
 # Change Log
 
-## [Unreleased]
+## 1.3.0
 
 - Added a live status count strip and collapsible sticky status sections to the Task List panel, so users can see per-status counts at a glance, fold unused groups, or click a status pill to focus on a single status without nested scrollbars.
 - Added **Cycle all task states**, single-key **Cycle priority** (`none → [#A] → [#B] → [#C] → none`), and configurable **Tag cycle groups** commands for cycling custom `#tags` with hotkeys while keeping block anchors intact.
