@@ -8,6 +8,19 @@ import { splitTrailingBlockAnchor } from '../../utils/block-anchor';
 import { TaskElementCache } from './task-element-cache';
 import { ChunkedRenderQueue } from './chunked-render-queue';
 import { reconcileRowsInPlace } from './dom-reconcile';
+import type { KeywordManager } from '../../utils/keyword-manager';
+import {
+  buildStatusCountEntries,
+  filterTasksByStatus,
+  groupTasksByStatus,
+  planGroupedRenderWindow,
+  type StatusCountEntry,
+  type TaskStatusSection,
+} from '../../logseq-style/task-list-status-groups';
+import {
+  createStatusSectionElement,
+  updateStatusSectionElement,
+} from '../../logseq-style/task-list-status-sections';
 import type {
   TaskListFilter,
   TaskListViewMode,
@@ -19,15 +32,32 @@ import { renderEmptyStateView } from '../components/empty-state-view';
 const INITIAL_LOAD_COUNT = 50;
 const LOAD_BATCH_SIZE = 30;
 
+export interface TaskListStatusSummary {
+  totalCount: number;
+  entries: StatusCountEntry[];
+  activeStatus: string | null;
+  grouped: boolean;
+  showCollapseAll: boolean;
+  allCollapsed: boolean;
+  sectionKeywords: string[];
+}
+
 export interface TaskListRendererDeps {
   getPlugin(): TodoTracker;
   getContentEl(): HTMLElement;
   getTaskListContainer(): HTMLElement | null;
   getTasks(): Task[];
+  getKeywordManager(): KeywordManager;
   getViewMode(): TaskListViewMode;
   getSortMethod(): SortMethod;
   getSearchQuery(): string;
   isCaseSensitive(): boolean;
+  isGroupedByStatus(): boolean;
+  getActiveStatusFilter(): string | null;
+  getCollapsedStatuses(): ReadonlySet<string>;
+  onToggleSection(keyword: string, sectionEl: HTMLLIElement): void;
+  onStatusSummaryUpdated(summary: TaskListStatusSummary): void;
+  getRecentlyMovedTaskKey(): string | null;
   getSavedScrollPosition(): number;
   transformForView(
     tasks: Task[],
@@ -57,6 +87,7 @@ export class TaskListRenderer {
   private readonly taskElementCache = new TaskElementCache();
   private readonly renderQueue = new ChunkedRenderQueue();
   private cachedVisibleTasks: Task[] = [];
+  private cachedGroupedSections: TaskStatusSection[] = [];
   private searchError: string | null = null;
 
   // Lazy loading state
@@ -228,6 +259,43 @@ export class TaskListRenderer {
       this.isAllTasksLoaded = true;
       this.isLoadingMore = false;
       this.cleanupSentinelObserver();
+      return;
+    }
+
+    if (this.cachedGroupedSections.length > 0) {
+      const nextLimit =
+        this.loadedTaskCount + Math.min(remaining, LOAD_BATCH_SIZE);
+      const existingElements = this.collectExistingRowElements(list);
+      const settledKey = this.deps.getRecentlyMovedTaskKey();
+      const windowResult = planGroupedRenderWindow(
+        this.cachedGroupedSections,
+        this.deps.getCollapsedStatuses(),
+        nextLimit,
+      );
+
+      this.reconcileGroupedSections(
+        list as HTMLElement,
+        windowResult.renderedSections,
+        existingElements,
+        settledKey,
+      );
+
+      if (!this.deps.isCurrentRefresh(currentGeneration)) {
+        this.isLoadingMore = false;
+        return;
+      }
+
+      if (this.sentinelElement) {
+        list.appendChild(this.sentinelElement);
+      }
+
+      this.totalTaskCount = windowResult.totalExpandableTasks;
+      this.loadedTaskCount = windowResult.renderedTaskCount;
+      this.isLoadingMore = false;
+      if (this.loadedTaskCount >= this.totalTaskCount) {
+        this.isAllTasksLoaded = true;
+        this.cleanupSentinelObserver();
+      }
       return;
     }
 
@@ -409,14 +477,35 @@ export class TaskListRenderer {
       return;
     }
 
+    const postSearchVisible = visible;
+    const keywordManager = this.deps.getKeywordManager();
+    const activeStatus = this.deps.getActiveStatusFilter();
+    const grouped = this.deps.isGroupedByStatus();
+    const statusEntries = buildStatusCountEntries(
+      postSearchVisible,
+      keywordManager,
+      activeStatus,
+    );
+    visible = filterTasksByStatus(postSearchVisible, activeStatus);
+    const renderGrouped = grouped && activeStatus === null;
+    const sections = renderGrouped
+      ? groupTasksByStatus(visible, keywordManager)
+      : [];
+    const collapsedStatuses = this.deps.getCollapsedStatuses();
+    const showCollapseAll = renderGrouped && sections.length > 0;
+    const allCollapsed =
+      showCollapseAll &&
+      sections.every((section) => collapsedStatuses.has(section.keyword));
+
     // Update search results info
     const searchResultsCount = container.querySelector(
       '.search-results-result-count',
     );
     if (searchResultsCount) {
+      const denom =
+        activeStatus === null ? preSearchCount : postSearchVisible.length;
       searchResultsCount.setText(
-        `${visible.length} of ${preSearchCount} task` +
-          (preSearchCount === 1 ? '' : 's'),
+        `${visible.length} of ${denom} task` + (denom === 1 ? '' : 's'),
       );
     }
     this.deps.refreshIssuesSurface(container);
@@ -458,6 +547,16 @@ export class TaskListRenderer {
       allTasks.length === 0;
 
     if (isScanning || isInitialLoad) {
+      this.deps.onStatusSummaryUpdated({
+        totalCount: 0,
+        entries: [],
+        activeStatus: null,
+        grouped,
+        showCollapseAll: false,
+        allCollapsed: false,
+        sectionKeywords: [],
+      });
+
       // Remove any previous empty-state
       const prevEmpty = container.querySelector('.todoseq-empty-state');
       if (prevEmpty) prevEmpty.detach?.();
@@ -478,10 +577,23 @@ export class TaskListRenderer {
       // Keep toolbar enabled: do not disable or overlay; list remains empty
       if (visible.length === 0) {
         this.cachedVisibleTasks = [];
+        this.cachedGroupedSections = [];
         this.resetPagination(0, 0);
       }
       return;
-    } else if (visible.length === 0) {
+    }
+
+    this.deps.onStatusSummaryUpdated({
+      totalCount: postSearchVisible.length,
+      entries: statusEntries,
+      activeStatus,
+      grouped,
+      showCollapseAll,
+      allCollapsed,
+      sectionKeywords: sections.map((section) => section.keyword),
+    });
+
+    if (visible.length === 0) {
       // Clear all existing tasks from the list first
       const taskList = this.deps
         .getTaskListContainer()
@@ -496,20 +608,26 @@ export class TaskListRenderer {
 
       // Build empty message container (below toolbar, above list)
       const emptyContainer = this.deps.getTaskListContainer() || container;
-      renderEmptyStateView(
-        emptyContainer,
-        buildEmptyStateCopy({
-          hasAnyTasks: allTasks.length > 0,
-          hasSearchQuery: q.length > 0,
-          hidden: this.deps.countHiddenByFilters(
-            allTasks,
-            mode,
-            classifications,
-          ),
-        }),
-      );
+      const emptyCopy =
+        activeStatus !== null && postSearchVisible.length > 0
+          ? {
+              title: 'No matching tasks',
+              subtitle:
+                'No tasks currently have this status. Select All in the status bar above to view other tasks.',
+            }
+          : buildEmptyStateCopy({
+              hasAnyTasks: allTasks.length > 0,
+              hasSearchQuery: q.length > 0,
+              hidden: this.deps.countHiddenByFilters(
+                allTasks,
+                mode,
+                classifications,
+              ),
+            });
+      renderEmptyStateView(emptyContainer, emptyCopy);
 
       this.cachedVisibleTasks = [];
+      this.cachedGroupedSections = [];
       this.resetPagination(0, 0);
 
       // Keep toolbar enabled: do not disable or overlay; list remains empty
@@ -533,95 +651,192 @@ export class TaskListRenderer {
     if (list) {
       // Smart diff: reuse existing DOM elements instead of full rebuild
       // This prevents visible flicker when tasks are updated
+      const existingElements = this.collectExistingRowElements(list);
+      const settledKey = this.deps.getRecentlyMovedTaskKey();
 
-      // Get all existing elements by their stable ID (path:line[:cellIndex])
-      const existingElements = new Map<string, HTMLElement>();
-      list.querySelectorAll('li.todoseq-task-item').forEach((el) => {
-        const key = this.getRowKeyFromElement(el);
-        if (key) {
-          existingElements.set(key, el as HTMLElement);
+      if (renderGrouped) {
+        const windowResult = planGroupedRenderWindow(
+          sections,
+          collapsedStatuses,
+          INITIAL_LOAD_COUNT,
+        );
+
+        this.reconcileGroupedSections(
+          list as HTMLElement,
+          windowResult.renderedSections,
+          existingElements,
+          settledKey,
+        );
+
+        this.cachedGroupedSections = sections;
+        this.resetPagination(
+          windowResult.totalExpandableTasks,
+          windowResult.renderedTaskCount,
+        );
+
+        if (!this.isAllTasksLoaded) {
+          this.setupSentinelObserver();
         }
-      });
+      } else {
+        // Determine which visible tasks to render
+        const renderCount = Math.min(visible.length, INITIAL_LOAD_COUNT);
+        const toRender = visible.slice(0, renderCount);
 
-      // Determine which visible tasks to render
-      const renderCount = Math.min(visible.length, INITIAL_LOAD_COUNT);
-      const toRender = visible.slice(0, renderCount);
+        // Build a set of keys we're keeping
+        const keepKeys = new Set<string>();
+        toRender.forEach((t) => {
+          keepKeys.add(getTaskKey(t));
+        });
 
-      // Build a set of keys we're keeping
-      const keepKeys = new Set<string>();
-      toRender.forEach((t) => {
-        keepKeys.add(getTaskKey(t));
-      });
+        // Build all elements first (no yields during incremental refresh to
+        // prevent flicker), preserving reuse for keys present in the DOM.
+        const rows = await this.renderQueue.renderToElements(
+          toRender,
+          (task) => this.buildOrReuseRow(task, existingElements, settledKey),
+          false, // skip yielding during incremental refresh to prevent flicker
+        );
 
-      // Track which elements we've already used this render cycle
-      const usedKeys = new Set<string>();
+        // Abort if another refresh superseded us while building!
+        if (!this.deps.isCurrentRefresh(currentGeneration)) {
+          return;
+        }
 
-      // Build all elements first (no yields during incremental refresh to
-      // prevent flicker), preserving reuse for keys present in the DOM.
-      const rows = await this.renderQueue.renderToElements(
-        toRender,
-        (task) => {
-          const key = getTaskKey(task);
-          let element: HTMLLIElement;
-
-          if (existingElements.has(key)) {
-            // Reuse existing element - but update its content with new task data
-            const existingEl = existingElements.get(key);
-            if (existingEl) {
-              element = existingEl as HTMLLIElement;
-              this.deps.updateTaskElementContent(task, element);
-              usedKeys.add(key);
-            } else {
-              element = this.deps.buildTaskListItem(task);
-            }
-          } else {
-            // Create new element (task wasn't in DOM before)
-            element = this.deps.buildTaskListItem(task);
+        // In-place keyed reconcile (see dom-reconcile.ts): the list element is
+        // never replaced, unchanged rows keep their DOM node (no re-layout),
+        // stale rows (and any leftover section wrappers) are detached, and
+        // changed/new rows are placed with minimal insertBefore calls.
+        reconcileRowsInPlace(list as HTMLElement, rows, (child) => {
+          if (child.classList.contains('tsq-status-section')) {
+            return true;
           }
+          const key = this.getRowKeyFromElement(child);
+          return key !== null && !keepKeys.has(key);
+        });
 
-          // Update cache with the element (whether reused or new)
-          this.taskElementCache.set(task, element);
+        this.cachedGroupedSections = [];
+        // Update lazy loading state
+        this.resetPagination(visible.length, renderCount);
 
-          return element;
-        },
-        false, // skip yielding during incremental refresh to prevent flicker
-      );
-
-      // Abort if another refresh superseded us while building!
-      if (!this.deps.isCurrentRefresh(currentGeneration)) {
-        return;
-      }
-
-      // In-place keyed reconcile (see dom-reconcile.ts): the list element is
-      // never replaced, unchanged rows keep their DOM node (no re-layout),
-      // stale rows are detached, and changed/new rows are placed with
-      // minimal insertBefore calls. The previous double-buffer swap
-      // (cloneNode + replaceChild) re-parented every row on every refresh,
-      // forcing a whole-list relayout per keystroke.
-      reconcileRowsInPlace(list as HTMLElement, rows, (child) => {
-        // Only task rows participate — anything else in the list (e.g.
-        // the lazy-load sentinel, removed later by resetLazyLoading)
-        // never counts as stale.
-        const key = this.getRowKeyFromElement(child);
-        return key !== null && !keepKeys.has(key);
-      });
-
-      // Update lazy loading state
-      this.resetPagination(visible.length, renderCount);
-
-      // Set up sentinel observer for lazy loading if there are more tasks
-      if (!this.isAllTasksLoaded) {
-        this.setupSentinelObserver();
+        // Set up sentinel observer for lazy loading if there are more tasks
+        if (!this.isAllTasksLoaded) {
+          this.setupSentinelObserver();
+        }
       }
     }
 
     // Cache visible tasks
     this.cachedVisibleTasks = visible;
 
-    // Restore scroll position (unless reset was requested)
-    if (!resetScroll && scrollContainer) {
-      scrollContainer.scrollTop = previousScrollTop;
+    // Sync scroll container: reset to top on explicit resetScroll, otherwise preserve position
+    if (scrollContainer) {
+      scrollContainer.scrollTop = resetScroll ? 0 : previousScrollTop;
     }
+  }
+
+  private collectExistingRowElements(list: Element): Map<string, HTMLElement> {
+    const existingElements = new Map<string, HTMLElement>();
+    list.querySelectorAll('li.todoseq-task-item').forEach((el) => {
+      const key = this.getRowKeyFromElement(el);
+      if (key) {
+        existingElements.set(key, el as HTMLElement);
+      }
+    });
+    return existingElements;
+  }
+
+  private buildOrReuseRow(
+    task: Task,
+    existingElements: Map<string, HTMLElement>,
+    settledKey: string | null,
+  ): HTMLLIElement {
+    const key = getTaskKey(task);
+    const reusableEl = existingElements.get(key) ?? this.taskElementCache.get(task);
+    let element: HTMLLIElement;
+
+    if (reusableEl) {
+      element = reusableEl as HTMLLIElement;
+      this.deps.updateTaskElementContent(task, element);
+    } else {
+      element = this.deps.buildTaskListItem(task);
+    }
+
+    element.toggleClass(
+      'tsq-task-settled',
+      settledKey !== null && key === settledKey,
+    );
+    this.taskElementCache.set(task, element);
+    return element;
+  }
+
+  private reconcileGroupedSections(
+    list: HTMLElement,
+    renderedSections: ReturnType<
+      typeof planGroupedRenderWindow
+    >['renderedSections'],
+    existingElements: Map<string, HTMLElement>,
+    settledKey: string | null,
+  ): void {
+    const existingSections = new Map<string, HTMLLIElement>();
+    for (const child of Array.from(list.children)) {
+      if (child.classList.contains('tsq-status-section')) {
+        const key = child.getAttribute('data-task-keyword');
+        if (key) existingSections.set(key, child as HTMLLIElement);
+      }
+    }
+
+    const keepSectionKeys = new Set<string>();
+    const orderedSectionEls: HTMLElement[] = [];
+
+    for (const section of renderedSections) {
+      keepSectionKeys.add(section.keyword);
+      const existingSection = existingSections.get(section.keyword);
+      let sectionEl: HTMLLIElement;
+      let sectionListEl: HTMLUListElement;
+
+      if (existingSection) {
+        sectionEl = existingSection;
+        sectionListEl = updateStatusSectionElement(
+          sectionEl,
+          section.keyword,
+          section.totalCount,
+          section.collapsed,
+        );
+      } else {
+        const created = createStatusSectionElement(
+          section.keyword,
+          section.totalCount,
+          section.collapsed,
+          (keyword, el) => this.deps.onToggleSection(keyword, el),
+          list.ownerDocument,
+        );
+        sectionEl = created.sectionEl;
+        sectionListEl = created.listEl;
+      }
+
+      if (section.collapsed) {
+        sectionListEl.empty();
+      } else {
+        const keepRowKeys = new Set<string>();
+        const rows = section.tasks.map((task) => {
+          keepRowKeys.add(getTaskKey(task));
+          return this.buildOrReuseRow(task, existingElements, settledKey);
+        });
+        reconcileRowsInPlace(sectionListEl, rows, (child) => {
+          const key = this.getRowKeyFromElement(child);
+          return key !== null && !keepRowKeys.has(key);
+        });
+      }
+
+      orderedSectionEls.push(sectionEl);
+    }
+
+    reconcileRowsInPlace(list, orderedSectionEls, (child) => {
+      if (child.classList.contains('tsq-status-section')) {
+        const key = child.getAttribute('data-task-keyword');
+        return key === null || !keepSectionKeys.has(key);
+      }
+      return this.getRowKeyFromElement(child) !== null;
+    });
   }
 
   /** Clear caches, sentinel listeners and pending work when the view closes. */
@@ -632,6 +847,7 @@ export class TaskListRenderer {
     }
     this.cleanupSentinelObserver();
     this.lazyLoadScrollHandler = null;
+    this.cachedGroupedSections = [];
     this.taskElementCache.clear();
     this.renderQueue.clear();
   }

@@ -484,8 +484,13 @@ describe('PluginLifecycleManager', () => {
         expect(aliasesById.get(id)).toEqual(aliases);
       }
 
-      // Fork registers toggle-important and toggle-urgent without upstream aliases.
-      const forkCommandIds = new Set(['toggle-important', 'toggle-urgent']);
+      // Fork registers its own commands without upstream search aliases.
+      const forkCommandIds = new Set([
+        'toggle-important',
+        'toggle-urgent',
+        'cycle-all-task-states',
+        'cycle-priority',
+      ]);
       const upstreamAliases = [...aliasesById.entries()].filter(
         ([id]) => !forkCommandIds.has(id),
       );

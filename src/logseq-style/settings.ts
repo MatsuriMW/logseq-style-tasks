@@ -9,6 +9,12 @@ export interface CycleGroup {
   keywords: string[]; // cycled in order, wrapping from the last to the first
 }
 
+export interface TagCycleGroup {
+  id: string; // stable id, used in the command id so hotkeys survive renames
+  name: string;
+  tags: string[]; // cycled as: none -> tag1 -> tag2 -> ... -> none
+}
+
 export interface LogseqStyleSettings {
   todosParentBlock: boolean; // children of a "- todos:" item count as TODO
   plainItemToggleAddsKeyword: boolean; // toggle on a plain list item adds the default keyword
@@ -17,12 +23,17 @@ export interface LogseqStyleSettings {
   progressFractions: boolean; // a standalone "2/3" is progress, not a date
   keywordIcons: boolean; // animated icon in front of each keyword in the editor
   completedTaskStrikethrough: boolean; // show strikethrough on completed and archived tasks
+  taskListGroupByStatus: boolean; // group Task List rows into collapsible sticky status sections
+  taskListCollapsedStatuses: string[]; // collapsed status section keys in the Task List
+  compactTimestamps: boolean; // fold STARTED:/CLOSED: inline as compact code chips in Live Preview and Reading view
+  compactTimestampFormat: string; // display token format, e.g. YYMMDD-HH:mm
   keywordTooltip: boolean; // "Task keyword: …" tooltip on keywords
   taskSounds: boolean; // short synthesized sound when a task changes state
   keywordClickAction: 'toggle' | 'note'; // what a click on a keyword in the editor does
   keywordNoteFolder: string; // folder for per-keyword notes
   keywordNoteTemplate: string; // body of a new keyword note, {{keyword}} is replaced
   cycleGroups: CycleGroup[];
+  tagCycleGroups: TagCycleGroup[];
 }
 
 export const DEFAULT_KEYWORD_NOTE_TEMPLATE = [
@@ -41,10 +52,15 @@ export const DefaultLogseqStyleSettings: LogseqStyleSettings = {
   progressFractions: true,
   keywordIcons: true,
   completedTaskStrikethrough: false,
+  taskListGroupByStatus: true,
+  taskListCollapsedStatuses: [],
+  compactTimestamps: false,
+  compactTimestampFormat: 'YYMMDD-HH:mm',
   keywordTooltip: true,
   taskSounds: true,
   keywordClickAction: 'toggle',
   keywordNoteFolder: 'Keyword queries',
   keywordNoteTemplate: DEFAULT_KEYWORD_NOTE_TEMPLATE,
   cycleGroups: [],
+  tagCycleGroups: [],
 };

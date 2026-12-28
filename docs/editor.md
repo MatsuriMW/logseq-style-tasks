@@ -29,7 +29,8 @@ DONE [#C] Fix critical bug in payment processing
 - **State keywords** (TODO, DOING, DONE, etc.) are highlighted with bold font and Logseq Style Tasks' calmer per-keyword status palette (including `TODO4AI`, `TOREVIEW` in misty cyan, decision states, and agent session states). When Agent Deck is loaded, its status colors automatically take priority regardless of plugin load order.
 - **Completed tasks** (DONE, CANCELED, CANCELLED) keep their status hue (or a quieter blend when archived) and muted title text, with no line-through decoration by default. Turn on **Strikethrough completed tasks** in **Settings → Logseq Style Tasks → Logseq style** to restore the line-through; Agent Deck `🤖` records remain unstruck. A priority badge on either line becomes a neutral chip instead of keeping its priority colour.
 - **Checkboxes** (when used) are synchronized with the task state
-- SCHEDULED and DEADLINE date lines are formatted with special styling (CLOSED and STARTED date lines too)
+- SCHEDULED and DEADLINE date lines are formatted with special styling (CLOSED and STARTED date lines too). Optionally enable **Compact started and closed timestamps** in **Settings → Logseq Style Tasks → Logseq style** to fold `STARTED:` / `CLOSED:` inline as a monospace code chip (default `YYMMDD-HH:mm`, customizable) in Live Preview and Reading view; Source mode and the task block under your cursor always display the raw Markdown lines.
+- **Keyboard cycling commands**: Bind hotkeys in **Settings → Hotkeys** to **Keyword cycle groups**, **Cycle all task states**, **Cycle priority** (`none → [#A] → [#B] → [#C] → none`), and **Tag cycle groups** (`none → #tag1 → #tag2 → … → none`, preserving trailing block anchors).
 - The styling is applied in real-time as you type
 
 ## Interactive Task Management

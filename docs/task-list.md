@@ -53,8 +53,17 @@ Located at the top of the Task List, the toolbar contains:
 - **Search field**: Live filtering of tasks as you type
 - **Case sensitivity toggle**: Button to toggle case-sensitive search
 - **View mode icons**: Three buttons for different task display modes
+- **Group by status toggle**: Switches between collapsible sticky status sections and a flat list
+- **Collapse / expand all button**: Appears next to the sort dropdown while grouped sections are visible
 - **Sort method dropdown**: Choose how tasks are ordered
 - **Task count**: Shows "X of Y tasks" based on current filters
+
+Below the count/sort row, a compact **status count strip** shows `All` followed by live per-status pills ordered by your keyword groups (active → inactive → waiting → unknown → completed):
+
+- **All (default)**: Displays tasks grouped into collapsible sticky status sections (`position: sticky`) with a vertical status bar, caret, keyword label, and count. Collapsing a long section while scrolled inside it snaps back cleanly to that section's header. Collapsed sections are remembered across reloads.
+- **Click any status pill**: Enters an exclusive single-status scrolling view (omitting redundant section headers) so you can browse a long backlog for one status without leaving the sidebar. Click the active pill again or click `All` to return to the grouped view.
+- **Live updates**: Counts update with search and filter changes. If you move a task out of the currently selected exclusive status, the destination pill pulses briefly and the task leaves the current view.
+- **Programmatic filters**: Applying a saved search, clicking a dashboard card, or clicking the status bar task count resets any exclusive status selection so results are not unexpectedly narrowed.
 
 The **sliders button** (last in the toolbar) expands and collapses a compact
 settings panel below the search row with three dropdowns — **Completed tasks:**

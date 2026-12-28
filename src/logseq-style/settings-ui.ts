@@ -6,7 +6,8 @@ import {
 } from 'obsidian';
 import type TodoTracker from '../main';
 import { cleanKeywords, newCycleGroupId } from './cycle-groups';
-import { CycleGroup } from './settings';
+import { cleanTags, newTagCycleGroupId } from './tag-cycle-groups';
+import { CycleGroup, TagCycleGroup } from './settings';
 
 interface HotkeyTab {
   searchComponent?: { setValue(value: string): void };
@@ -28,6 +29,7 @@ export function openHotkeys(app: App, query: string): void {
 }
 
 const splitKeywords = (value: string) => cleanKeywords(value.split(/[\s,，]+/));
+const splitTags = (value: string) => cleanTags(value.split(/[\s,，]+/));
 
 /**
  * Settings for the features the Logseq Style Tasks fork adds on top of
@@ -97,7 +99,7 @@ export function buildLogseqStyleGroups(
     items: [
       {
         name: 'Hotkeys for toggling task state',
-        desc: 'Toggle task state, Cycle task state, Toggle important priority and Toggle urgent priority are commands. Set their hotkeys in Settings → Hotkeys.',
+        desc: 'Toggle task state, Cycle task state, Cycle all task states, Cycle priority, Toggle important priority and Toggle urgent priority are commands. Set their hotkeys in Settings → Hotkeys.',
         render: (setting) => {
           setting.addButton((button) =>
             button
@@ -124,6 +126,80 @@ export function buildLogseqStyleGroups(
         },
       },
       ...plugin.settings.cycleGroups.map(groupItem),
+    ],
+  };
+
+  const tagGroupItem = (group: TagCycleGroup): SettingGroupItem => ({
+    name: group.name || 'Unnamed tag group',
+    render: (setting) => {
+      setting
+        .setDesc('Tags in cycle order, separated by spaces or commas.')
+        .addText((text) =>
+          text
+            .setPlaceholder('Group name')
+            .setValue(group.name)
+            .onChange((value) => {
+              group.name = value.trim();
+              setting.setName(group.name || 'Unnamed tag group');
+              save();
+            }),
+        )
+        .addText((text) =>
+          text
+            .setPlaceholder('#p1 #p2 #p3')
+            .setValue(group.tags.join(' '))
+            .onChange((value) => {
+              group.tags = splitTags(value);
+              save();
+            }),
+        )
+        .addExtraButton((button) =>
+          button
+            .setIcon('keyboard')
+            .setTooltip('Set hotkey')
+            .onClick(() =>
+              openHotkeys(
+                plugin.app,
+                `${pluginName()}: Cycle tags: ${group.name || cleanTags(group.tags).join(' → ')}`,
+              ),
+            ),
+        )
+        .addExtraButton((button) =>
+          button
+            .setIcon('trash')
+            .setTooltip('Delete group')
+            .onClick(() => {
+              plugin.settings.tagCycleGroups =
+                plugin.settings.tagCycleGroups.filter((g) => g.id !== group.id);
+              save();
+              rerender();
+            }),
+        );
+    },
+  });
+
+  const tagCycleGroups: SettingDefinitionGroup = {
+    type: 'group',
+    heading: 'Tag cycle groups',
+    items: [
+      {
+        name: 'Tag groups',
+        desc: 'Each group cycles a line through its tags and back to none, with its own command and hotkey.',
+        render: (setting) => {
+          setting.addButton((button) =>
+            button.setButtonText('Add tag group').onClick(() => {
+              plugin.settings.tagCycleGroups.push({
+                id: newTagCycleGroupId(),
+                name: '',
+                tags: [],
+              });
+              save();
+              rerender();
+            }),
+          );
+        },
+      },
+      ...plugin.settings.tagCycleGroups.map(tagGroupItem),
     ],
   };
 
@@ -177,6 +253,26 @@ export function buildLogseqStyleGroups(
         control: { type: 'toggle', key: 'completedTaskStrikethrough' },
       },
       {
+        name: 'Group task list by status',
+        desc: 'Group tasks in the task list into collapsible status sections with sticky headers.',
+        control: { type: 'toggle', key: 'taskListGroupByStatus' },
+      },
+      {
+        name: 'Compact started and closed timestamps',
+        desc: 'Display STARTED and CLOSED lines inline as compact code chips in Live Preview and Reading view. The underlying Markdown stays unchanged.',
+        control: { type: 'toggle', key: 'compactTimestamps' },
+      },
+      {
+        name: 'Compact timestamp format',
+        desc: 'Display tokens: YYYY, YY, MM, M, DD, D, HH, H, mm, ddd. Example: YYMMDD-HH:mm.',
+        control: {
+          type: 'text',
+          key: 'compactTimestampFormat',
+          placeholder: 'YYMMDD-HH:mm',
+          disabled: () => !plugin.settings.compactTimestamps,
+        },
+      },
+      {
         name: 'Task sounds',
         desc: 'Play a short, quiet sound when a task changes state. Silent while Obsidian is in the background.',
         control: { type: 'toggle', key: 'taskSounds' },
@@ -227,5 +323,5 @@ export function buildLogseqStyleGroups(
     ],
   };
 
-  return [features, cycleGroups];
+  return [features, cycleGroups, tagCycleGroups];
 }

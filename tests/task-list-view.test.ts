@@ -628,6 +628,8 @@ describe('TaskListView', () => {
     });
 
     it('reflects reordered tasks while keeping both nodes', async () => {
+      (pluginMock.settings as Record<string, unknown>).taskListGroupByStatus =
+        false;
       const listContainer = setUpListContainer();
       const original = (taskStateManagerMock.getTasks as jest.Mock)() as Task[];
       view.updateTasks(original);
@@ -643,6 +645,107 @@ describe('TaskListView', () => {
       expect(rowsAfter[1]).toBe(rowsBefore[0]);
       expect(rowsAfter[0].getAttribute('data-path')).toBe('test2.md');
       expect(rowsAfter[1].getAttribute('data-path')).toBe('test1.md');
+    });
+
+    it('groups tasks into collapsible sticky sections by default and reuses section nodes across refreshes', async () => {
+      const listContainer = setUpListContainer();
+      view.updateTasks(taskStateManagerMock.getTasks() as Task[]);
+      await view.refreshVisibleList();
+
+      const sectionsBefore = Array.from(
+        listContainer.querySelectorAll('li.tsq-status-section'),
+      );
+      expect(
+        sectionsBefore.map((el) => el.getAttribute('data-task-keyword')),
+      ).toEqual(['TODO', 'DONE']);
+
+      await view.refreshVisibleList();
+
+      const sectionsAfter = Array.from(
+        listContainer.querySelectorAll('li.tsq-status-section'),
+      );
+      expect(sectionsAfter[0]).toBe(sectionsBefore[0]);
+      expect(sectionsAfter[1]).toBe(sectionsBefore[1]);
+    });
+
+    it('renders exclusive flat status view without section headers and resets on programmatic queries', async () => {
+      const listContainer = setUpListContainer();
+      const toolbarHost = activeDocument.createElement('div');
+      view['contentEl'].insertBefore(toolbarHost, listContainer);
+      view['statusStrip'].mount(toolbarHost);
+      view.updateTasks(taskStateManagerMock.getTasks() as Task[]);
+      listContainer.scrollTop = 240;
+      view['savedScrollPosition'] = 240;
+
+      view['selectStatusFilter']('TODO');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        listContainer.querySelectorAll('li.tsq-status-section'),
+      ).toHaveLength(0);
+      expect(taskRows(listContainer)).toHaveLength(1);
+      expect(taskRows(listContainer)[0].getAttribute('data-path')).toBe(
+        'test1.md',
+      );
+      expect(listContainer.scrollTop).toBe(0);
+
+      await view.applyQueryAndRefresh('');
+      expect(view['activeStatusFilter']).toBeNull();
+      expect(
+        listContainer.querySelectorAll('li.tsq-status-section'),
+      ).toHaveLength(2);
+
+      view['selectStatusFilter']('DONE');
+      await new Promise((r) => setTimeout(r, 20));
+      await view.resetUiStateToDefaults();
+      expect(view['activeStatusFilter']).toBeNull();
+    });
+
+    it('collapses a status section and persists collapsed keys to settings', async () => {
+      const listContainer = setUpListContainer();
+      view.updateTasks(taskStateManagerMock.getTasks() as Task[]);
+      await view.refreshVisibleList();
+
+      const todoSection = listContainer.querySelector(
+        'li.tsq-status-section[data-task-keyword="TODO"]',
+      ) as HTMLLIElement;
+      expect(todoSection).not.toBeNull();
+
+      view['toggleStatusSection']('TODO', todoSection);
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(
+        (pluginMock.settings as { taskListCollapsedStatuses: string[] })
+          .taskListCollapsedStatuses,
+      ).toEqual(['TODO']);
+      expect(
+        listContainer
+          .querySelector('li.tsq-status-section[data-task-keyword="TODO"]')
+          ?.classList.contains('is-collapsed'),
+      ).toBe(true);
+      expect(
+        listContainer.querySelectorAll(
+          'li.tsq-status-section[data-task-keyword="TODO"] li.todoseq-task-item',
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('paginates additional tasks across grouped sections via loadMoreTasks', async () => {
+      const listContainer = setUpListContainer();
+      const manyTasks = Array.from({ length: 62 }, (_, i) =>
+        createBaseTask({
+          path: `bulk-${i}.md`,
+          line: i,
+          text: `Bulk task ${i}`,
+          state: i < 4 ? 'DOING' : 'TODO',
+          completed: false,
+        }),
+      );
+      view.updateTasks(manyTasks);
+      await view.refreshVisibleList();
+
+      expect(taskRows(listContainer)).toHaveLength(50);
+      await view['loadMoreTasks']();
+      expect(taskRows(listContainer)).toHaveLength(62);
     });
   });
 

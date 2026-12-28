@@ -1,11 +1,17 @@
-import { Editor } from 'obsidian';
+import { Editor, MarkdownFileInfo, MarkdownView } from 'obsidian';
 import type TodoTracker from '../main';
-import { CycleGroupCommands } from './cycle-groups';
+import { compactTimestampsExtension } from './compact-timestamps-editor';
+import { CycleGroupCommands, cycleAllTaskStates } from './cycle-groups';
 import { keywordIconsExtension } from './keyword-icons';
 import { LogseqPresentationController } from './presentation';
-import { priorityShorthandExtension, togglePriorityAxis } from './priority';
+import {
+  cyclePriority,
+  priorityShorthandExtension,
+  togglePriorityAxis,
+} from './priority';
 import { setProgressFractions } from './progress-fraction';
 import { TaskSounds } from './sounds';
+import { TagCycleGroupCommands } from './tag-cycle-groups';
 import { setTodosParentBlock } from './todos-parent';
 
 interface AppliedSnapshot {
@@ -13,6 +19,9 @@ interface AppliedSnapshot {
   keywordTooltip: boolean;
   todosParentBlock: boolean;
   taskSounds: boolean;
+  taskListGroupByStatus: boolean;
+  compactTimestamps: boolean;
+  compactTimestampFormat: string;
 }
 
 /**
@@ -22,12 +31,14 @@ interface AppliedSnapshot {
  */
 export class LogseqStyle {
   private cycleGroups: CycleGroupCommands;
+  private tagCycleGroups: TagCycleGroupCommands;
   private sounds: TaskSounds;
   private presentation: LogseqPresentationController;
   private lastApplied: AppliedSnapshot | null = null;
 
   constructor(private plugin: TodoTracker) {
     this.cycleGroups = new CycleGroupCommands(plugin);
+    this.tagCycleGroups = new TagCycleGroupCommands(plugin);
     this.sounds = new TaskSounds(plugin);
     this.presentation = new LogseqPresentationController(plugin);
   }
@@ -54,6 +65,14 @@ export class LogseqStyle {
             }
           : null,
       ),
+      compactTimestampsExtension(() =>
+        plugin.settings.compactTimestamps
+          ? {
+              keywords: plugin.keywordManager.getAllKeywords(),
+              format: plugin.settings.compactTimestampFormat,
+            }
+          : null,
+      ),
     ]);
     this.sounds.register();
 
@@ -64,6 +83,30 @@ export class LogseqStyle {
         plugin.keywordManager.getAllKeywords(),
         plugin.settings.uppercaseKeywords,
       );
+    plugin.addCommand({
+      id: 'cycle-all-task-states',
+      name: 'Cycle all task states',
+      icon: 'repeat',
+      editorCheckCallback: (
+        checking: boolean,
+        editor: Editor,
+        ctx: MarkdownView | MarkdownFileInfo,
+      ) =>
+        ctx instanceof MarkdownView
+          ? cycleAllTaskStates(plugin, checking, editor, ctx)
+          : false,
+    });
+    plugin.addCommand({
+      id: 'cycle-priority',
+      name: 'Cycle priority',
+      icon: 'flag',
+      editorCallback: (editor) =>
+        cyclePriority(
+          editor,
+          plugin.keywordManager.getAllKeywords(),
+          plugin.settings.uppercaseKeywords,
+        ),
+    });
     plugin.addCommand({
       id: 'toggle-important',
       name: 'Toggle important priority',
@@ -86,6 +129,7 @@ export class LogseqStyle {
     setProgressFractions(s.progressFractions);
     setTodosParentBlock(s.todosParentBlock);
     this.cycleGroups.sync();
+    this.tagCycleGroups.sync();
     this.presentation.sync();
 
     if (!s.taskSounds) {
@@ -97,20 +141,30 @@ export class LogseqStyle {
       keywordTooltip: s.keywordTooltip,
       todosParentBlock: s.todosParentBlock,
       taskSounds: s.taskSounds,
+      taskListGroupByStatus: s.taskListGroupByStatus,
+      compactTimestamps: s.compactTimestamps,
+      compactTimestampFormat: s.compactTimestampFormat,
     };
 
     if (prev !== null) {
+      const compactChanged =
+        prev.compactTimestamps !== s.compactTimestamps ||
+        prev.compactTimestampFormat !== s.compactTimestampFormat;
       if (
         prev.keywordIcons !== s.keywordIcons ||
-        prev.keywordTooltip !== s.keywordTooltip
+        prev.keywordTooltip !== s.keywordTooltip ||
+        compactChanged
       ) {
         this.plugin.refreshVisibleEditorDecorations?.();
       }
-      if (prev.keywordTooltip !== s.keywordTooltip) {
+      if (prev.keywordTooltip !== s.keywordTooltip || compactChanged) {
         this.plugin.refreshReaderViewFormatter?.();
       }
       if (prev.todosParentBlock !== s.todosParentBlock) {
         void this.plugin.scanVault?.();
+      }
+      if (prev.taskListGroupByStatus !== s.taskListGroupByStatus) {
+        this.plugin.updateTaskListViewSettings?.();
       }
     }
   }
@@ -119,6 +173,7 @@ export class LogseqStyle {
     this.presentation.destroy();
     this.sounds.destroy();
     this.cycleGroups.destroy();
+    this.tagCycleGroups.destroy();
     this.lastApplied = null;
   }
 }

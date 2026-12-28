@@ -27,6 +27,10 @@ export interface TaskListToolbarDeps {
   onSaveSearchClick(query: string): void;
   updateSaveSearchBtnVisibility(query: string): void;
   mountIssuesSurface(toolbar: HTMLElement, indicatorHost: HTMLElement): void;
+  isGroupedByStatus(): boolean;
+  onToggleGroupedByStatus(): void;
+  onToggleCollapseAll(): void;
+  mountStatusStrip(toolbar: HTMLElement): void;
 }
 
 /**
@@ -36,6 +40,8 @@ export interface TaskListToolbarDeps {
 export class TaskListToolbar {
   private searchInputEl: HTMLInputElement | null = null;
   private saveSearchBtn: HTMLElement | null = null;
+  private groupToggleBtn: HTMLButtonElement | null = null;
+  private collapseAllBtn: HTMLButtonElement | null = null;
   private sortOrderBtn: HTMLButtonElement | null = null;
   private searchRefreshDebounceTimer: number | null = null;
   private readonly SEARCH_REFRESH_DEBOUNCE_MS = 250; // 250ms debounce for search refresh
@@ -70,6 +76,36 @@ export class TaskListToolbar {
     );
   }
 
+  /** Sync grouping toggle and collapse-all buttons with current list state. */
+  syncGroupingControls(
+    grouped: boolean,
+    showCollapseAll: boolean,
+    allCollapsed: boolean,
+  ): void {
+    const groupBtn = this.groupToggleBtn;
+    if (groupBtn) {
+      groupBtn.toggleClass('is-active', grouped);
+      groupBtn.setAttr('aria-pressed', String(grouped));
+      const label = grouped ? 'Show flat task list' : 'Group tasks by status';
+      groupBtn.setAttr('aria-label', label);
+      setTooltip(groupBtn, label);
+    }
+
+    const collapseBtn = this.collapseAllBtn;
+    if (collapseBtn) {
+      collapseBtn.toggleClass('todoseq-hidden', !showCollapseAll);
+      setIcon(
+        collapseBtn,
+        allCollapsed ? 'chevrons-up-down' : 'chevrons-down-up',
+      );
+      const label = allCollapsed
+        ? 'Expand all sections'
+        : 'Collapse all sections';
+      collapseBtn.setAttr('aria-label', label);
+      setTooltip(collapseBtn, label);
+    }
+  }
+
   /** Clear timers and element references when the view closes. */
   cleanup(): void {
     if (this.searchRefreshDebounceTimer) {
@@ -78,6 +114,8 @@ export class TaskListToolbar {
     }
     this.searchInputEl = null;
     this.saveSearchBtn = null;
+    this.groupToggleBtn = null;
+    this.collapseAllBtn = null;
     this.sortOrderBtn = null;
   }
 
@@ -189,6 +227,19 @@ export class TaskListToolbar {
     });
     // Initially hidden - shown when search has content
     this.saveSearchBtn.addClass('todoseq-hidden');
+
+    // Toggle status-section grouping (left of settings)
+    const groupToggleBtn = firstRow.createEl('button', {
+      cls: 'clickable-icon tsq-status-group-toggle',
+      attr: {
+        type: 'button',
+      },
+    });
+    setIcon(groupToggleBtn, 'layout-list');
+    groupToggleBtn.addEventListener('click', () => {
+      this.deps.onToggleGroupedByStatus();
+    });
+    this.groupToggleBtn = groupToggleBtn;
 
     // Add Settings button to the right side of the first row
     const settingsPanelId = `todoseq-tasklist-settings-${Math.random()
@@ -431,10 +482,22 @@ export class TaskListToolbar {
 
     this.deps.mountIssuesSurface(toolbar, searchResultsInfo);
 
-    // Right side: sort dropdown + ascending/descending toggle
+    // Right side: collapse-all + sort dropdown + ascending/descending toggle
     const sortControls = searchResultsInfo.createDiv({
       cls: 'todoseq-sort-controls',
     });
+    const collapseAllBtn = sortControls.createEl('button', {
+      cls: 'clickable-icon tsq-status-collapse-all todoseq-hidden',
+      attr: {
+        type: 'button',
+      },
+    });
+    collapseAllBtn.addEventListener('click', () => {
+      this.deps.onToggleCollapseAll();
+    });
+    this.collapseAllBtn = collapseAllBtn;
+    this.syncGroupingControls(this.deps.isGroupedByStatus(), false, false);
+
     const select = sortControls.createEl('select', {
       cls: 'dropdown',
       attr: {
@@ -513,6 +576,9 @@ export class TaskListToolbar {
       // Reset to top since sort order changed fundamentally
       void this.deps.refreshVisibleList(true);
     });
+
+    // Third row: status count strip mounted by Logseq Style Tasks
+    this.deps.mountStatusStrip(toolbar);
 
     // Keep a reference for keyboard handlers to focus later
     this.searchInputEl = inputEl;

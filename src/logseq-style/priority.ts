@@ -124,13 +124,7 @@ export function setPriority(
   return `${m[1]}${m[2] ?? ''}${head}[#${letter}]${rest ? ' ' + rest : ''}`;
 }
 
-/** Flip one axis (0 = important, 1 = urgent) on every selected list item */
-export function togglePriorityAxis(
-  editor: Editor,
-  axis: 0 | 1,
-  keywords: string[],
-  uppercaseKeywords: string[],
-): void {
+function collectTargetListLines(editor: Editor): Set<number> {
   const lines = new Set<number>();
   for (const s of editor.listSelections()) {
     const a = Math.min(s.anchor.line, s.head.line);
@@ -146,6 +140,31 @@ export function togglePriorityAxis(
       }
     }
   }
+  return lines;
+}
+
+/** Next priority in the single-key cycle: none -> A -> B -> C -> none. */
+export function nextPriorityLetter(current: string): string {
+  switch (current.toUpperCase()) {
+    case '':
+      return 'A';
+    case 'A':
+      return 'B';
+    case 'B':
+      return 'C';
+    default:
+      return '';
+  }
+}
+
+/** Flip one axis (0 = important, 1 = urgent) on every selected list item */
+export function togglePriorityAxis(
+  editor: Editor,
+  axis: 0 | 1,
+  keywords: string[],
+  uppercaseKeywords: string[],
+): void {
+  const lines = collectTargetListLines(editor);
   const changes = [];
   let last: string | null = null;
   for (const n of lines) {
@@ -155,6 +174,38 @@ export function togglePriorityAxis(
     const ax = axesOf(base);
     ax[axis] = ax[axis] ? 0 : 1;
     const letter = ax[0] && ax[1] ? 'A' : ax[1] ? 'B' : ax[0] ? 'C' : '';
+    const line = setPriority(base, letter, keywords);
+    if (line === old) continue;
+    changes.push({
+      from: { line: n, ch: 0 },
+      to: { line: n, ch: old.length },
+      text: line,
+    });
+    last = letter;
+  }
+  if (last === null) {
+    new Notice('Not on a list item');
+    return;
+  }
+  editor.transaction({ changes });
+  new Notice(LABEL[last]);
+}
+
+/** Cycle priority on every selected list item: none -> A -> B -> C -> none. */
+export function cyclePriority(
+  editor: Editor,
+  keywords: string[],
+  uppercaseKeywords: string[],
+): void {
+  const lines = collectTargetListLines(editor);
+  const changes = [];
+  let last: string | null = null;
+  for (const n of lines) {
+    const old = editor.getLine(n);
+    if (/^\s*[-*+]\s+-{3,}\s*$/.test(old)) continue; // horizontal rule
+    const base = expandShorthand(old, keywords, uppercaseKeywords) ?? old;
+    const current = PRIO.exec(base)?.[1] ?? '';
+    const letter = nextPriorityLetter(current);
     const line = setPriority(base, letter, keywords);
     if (line === old) continue;
     changes.push({
