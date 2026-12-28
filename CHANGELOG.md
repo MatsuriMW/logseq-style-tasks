@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.2.1
+
+- Fixed Chinese and other input-method (IME) compositions being interrupted — committing raw pinyin or breaking candidate selection — while typing on indented lines or numbered lists (including across open notes when another note containing tasks autosaves).
+- Reduced unnecessary background refreshes while editing ordinary text in notes containing tasks, while keeping formatting toggles, keyword icons, and dependency markers updating immediately when relevant settings or tasks change.
+
 ## 1.2.0
 
 - Completed and archived tasks no longer show a strikethrough line by default across the editor, Reading view, Task List, and embedded task lists (including checkbox rows that carry a task keyword). Turn on **Settings → Logseq Style Tasks → Logseq style → Strikethrough completed tasks** to restore line-through; Agent Deck `🤖` records stay unstruck either way.

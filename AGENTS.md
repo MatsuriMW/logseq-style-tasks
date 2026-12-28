@@ -90,7 +90,7 @@ Do not `git push` unless the user asks.
 
 - **Yield to event loop**: `yieldToEventLoop()` called during vault scans to prevent UI freezing
 - **Task ordering**: `taskComparator` sorts by path then line; used consistently across all views
-- **Editor refresh**: `refreshVisibleEditorDecorations()` uses `requestMeasure()` + `dispatch()` + `setTimeout` sequence to force decoration updates
+- **Editor refresh**: `EditorDecorationRefresher` (`src/view/editor-extensions/editor-decoration-refresh.ts`, exposed via `UIManager.refreshVisibleEditorDecorations()`) dispatches `refreshEditorDecorationsEffect` (`src/utils/editor-refresh-effect.ts`) and defers refreshes while `editorView.composing` is true until after `compositionend`; never dispatch `{ selection: view.state.selection }` (enforced by ESLint `no-restricted-syntax`, as it interrupts IME compositions)
 - **Reader view refresh**: `refreshReaderViewFormatter()` iterates leaves and calls `previewMode.rerender(true)`
 - **Regex caching**: `RegexCache` utility caches compiled regex patterns to avoid repeated compilation during vault scans and searches
 - **Native `instanceof` and windows**: Obsidian 1.16 makes `instanceof` match across windows only for `Node`/`UIEvent` derivatives. `File`, `Blob`, `DOMRect` and `URL` still do not, so check those against the owning window (`doc.defaultView!.File`) or duck-type. `.instanceOf()` is deprecated and lint-banned; native checks on those four classes are lint-banned too.

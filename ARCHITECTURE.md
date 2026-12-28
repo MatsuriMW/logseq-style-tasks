@@ -43,6 +43,7 @@ graph TB
 
         subgraph "UI Layer"
             UIManager["UIManager<br/>UI Coordination"]
+            EditorDecorationRefresher["EditorDecorationRefresher<br/>IME-safe Refresh"]
             TaskListView["TaskListView<br/>Main Task Panel"]
             ReaderFormatter["ReaderViewFormatter<br/>Reader Mode"]
             StatusBarManager["StatusBarManager<br/>Status Bar"]
@@ -204,7 +205,7 @@ graph TB
 
     class Main pluginLayer
     class StateManager,VaultScanner,UpdateCoordinator,EditorController,TaskWriter,EventCoordinator,PropertySearchEngine,TaskStateTransitionManager,RecurrenceCoordinator,SmartDateProcessor,SavedSearchManager,ArchiveService serviceLayer
-    class UIManager,TaskListView,TaskWriter,ReaderFormatter,EmbeddedProcessor,SearchOptionsDropdown,SearchSuggestionDropdown,DatePicker,SavedSearchDialog,TaskContextMenu,TaskDragDropHandler,TaskItemRenderer,TaskListFilter,ChunkedRenderQueue,TaskElementCache,EmbeddedTaskItemRenderer,EmbeddedTaskListManager,EmbeddedTaskListEventHandler,ArchiveDialog uiLayer
+    class UIManager,EditorDecorationRefresher,TaskListView,TaskWriter,ReaderFormatter,EmbeddedProcessor,SearchOptionsDropdown,SearchSuggestionDropdown,DatePicker,SavedSearchDialog,TaskContextMenu,TaskDragDropHandler,TaskItemRenderer,TaskListFilter,ChunkedRenderQueue,TaskElementCache,EmbeddedTaskItemRenderer,EmbeddedTaskListManager,EmbeddedTaskListEventHandler,ArchiveDialog uiLayer
     class TaskParser,OrgModeParser,CodeCommentParser,ParserRegistry,LanguageRegistry,DateParser,NaturalDateParser parserLayer
     class Search,SearchParser,SearchEvaluator searchLayer
     class TaskUtils,KeywordManager,DateUtils,SettingsUtils,Patterns,RegexCache,TaskSort,TaskUrgency,DailyNoteUtils,TaskSubBullets,PropertyEvaluator,MobileUtils,OrgPatterns,DateRepeater,TaskFormat utilityLayer
@@ -381,9 +382,10 @@ The unified `updateTask` entry is also the blocked-completion gate. Before it re
 
 **UIManager** (`src/ui-manager.ts`)
 
-- **Responsibility**: Central UI coordination, extension registration, checkbox handling
+- **Responsibility**: Central UI coordination, extension registration, checkbox handling, editor decoration refresh orchestration
 - **Key Patterns**: Extension system, event delegation, default behavior prevention
-- **Interface**: UI component lifecycle, event coordination
+- **Interface**: UI component lifecycle, event coordination, `refreshVisibleEditorDecorations()`
+- **Editor Decoration Refresh**: delegates to `EditorDecorationRefresher` (`src/view/editor-extensions/editor-decoration-refresh.ts`), which dispatches the shared `refreshEditorDecorationsEffect` (`src/utils/editor-refresh-effect.ts`, layer 0 so both `src/view/` and `src/logseq-style/` extensions subscribe without crossing layer boundaries) instead of a dummy `selection` change, defers refreshes while `editorView.composing` is true until after `compositionend`, and cleans up all listeners and timers in `dispose()`
 - **Checkbox Handling**: `handleCheckboxToggle()` prevents default Obsidian checkbox behavior and uses `updateTaskByPath()` for full control of updates
 
 **TaskListView** (`src/view/task-list/task-list-view.ts`)
@@ -1287,7 +1289,7 @@ To add support for a new file format:
 
 ## Task property drawers
 
-Structural rebuilds use one source-order sweep per file for Org checkbox ownership and a per-path first-word index for reader row lookup, so work scales with the entries in scope rather than parent × all-tasks or row × all-tasks cross products. `src/utils/task-structure.ts` builds a source-ordered parent, sibling-group and checkbox-ownership index in one bounded pass per file. Heading tasks own their section; indented tasks nest by effective indentation. `VaultScanner` publishes a parallel, memory-only `StructuralEntry[]` per path (`src/utils/task-structure-entries.ts`) with a monotonic `structureRevision`: non-task headings, dedented prose, keywordless checkbox rows and archived task lines. Blank lines are implicit (their absence preserves the group). The dependency manager rebuilds when either the task revision or the structure revision changes and consumes both; non-task headings and archived branches are barriers, and prose closure replaces the affected group key so later indentation cannot reconnect. Org checkbox scope is computed from published heading lines (current entry body only), while Markdown walks the task subtree. `ORDERED` and `NOBLOCKING` are local typed drawer properties with Org non-nil semantics; `NOBLOCKING` suppresses effective blocked status and its reasons but is not inherited and does not complete the task. Structure is never persisted and is rebuilt from the current source publication.
+Structural rebuilds use one source-order sweep per file for Org checkbox ownership and a per-path first-word index for reader row lookup, so work scales with the entries in scope rather than parent × all-tasks or row × all-tasks cross products. `src/utils/task-structure.ts` builds a source-ordered parent, sibling-group and checkbox-ownership index in one bounded pass per file. Heading tasks own their section; indented tasks nest by effective indentation. `VaultScanner` publishes a parallel, memory-only `StructuralEntry[]` per path (`src/utils/task-structure-entries.ts`) with a monotonic `structureRevision`: non-task headings, dedented prose, keywordless checkbox rows and archived task lines. `publishStructure()` compares incoming entries with `structuralEntriesEqual()` so autosaves that only edit text on existing prose lines do not bump `structureRevision`. Blank lines are implicit (their absence preserves the group). The dependency manager tracks `usesStructure` and `lastStructuralSettings`: it skips structural rebuilds on the empty dependency-graph fast path when structural settings are off, rebuilds immediately if `hierarchy`/`checkbox` toggles even without `clearCache()`, and compares derived snapshots with `dependencySnapshotsEqual()` to suppress no-op `onSnapshot()` notifications at the same task revision. When relevant, non-task headings and archived branches are barriers, and prose closure replaces the affected group key so later indentation cannot reconnect. Org checkbox scope is computed from published heading lines (current entry body only), while Markdown walks the task subtree. `ORDERED` and `NOBLOCKING` are local typed drawer properties with Org non-nil semantics; `NOBLOCKING` suppresses effective blocked status and its reasons but is not inherited and does not complete the task. Structure is never persisted and is rebuilt from the current source publication.
 
 `src/services/task-dependency-manager.ts` derives the dependency graph from the central task snapshot. It indexes IDs and file-scoped block anchors, resolves only local `BLOCKER` / `ARCHIVED_BLOCKER` source, and publishes immutable per-revision blocked keys plus typed reasons. Only direct prerequisites gate completion; SCCs are diagnostics and never override direct checks. Reads validate `TaskStateManager.getRevision()` synchronously, so silent updates, line shifts and replacement arrays cannot leave a stale blocked result. During a scan, incomplete tasks with dependencies report pending validation rather than a broken reference. The manager owns no persistent index and performs no writes; archived references are inactive until an exact target re-enters the permitted scanned set, at which point they participate immediately while 089 reconciles the source property.
 
