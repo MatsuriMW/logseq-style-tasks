@@ -36,6 +36,10 @@ import { TaskListMainTab } from './task-list-main-tab';
 import { TaskListRenderer } from './task-list-renderer';
 import { TaskListKeyboardInset } from './task-list-keyboard-inset';
 import { SavedSearchesController } from './saved-searches';
+import { getTaskKey } from '../../utils/task-utils';
+import { normalizeTaskStatus } from '../../logseq-style/task-list-status-groups';
+import { TaskListStatusStrip } from '../../logseq-style/task-list-status-strip';
+import { captureStickyCollapseScrollTarget } from '../../logseq-style/task-list-status-sections';
 
 export type {
   TaskListViewMode,
@@ -51,6 +55,12 @@ export class TaskListView extends ItemView {
   private defaultSortMethod: SortMethod;
   private defaultSortOrder: SortOrder;
   private readonly toolbar: TaskListToolbar;
+  private readonly statusStrip: TaskListStatusStrip;
+  private activeStatusFilter: string | null = null;
+  private collapsedStatuses: Set<string>;
+  private lastRenderedSectionKeywords: string[] = [];
+  private recentlyMovedTaskKey: string | null = null;
+  private settleHighlightTimeout: number | null = null;
   private _searchKeyHandler: ((e: KeyboardEvent) => void) | undefined;
   private isCaseSensitive = false;
   private readonly searchSuggestions: SearchSuggestionsController;
@@ -123,6 +133,7 @@ export class TaskListView extends ItemView {
     this.defaultSortOrder = plugin.settings.defaultSortOrder ?? 'asc';
     this.keywordManager = keywordManager;
     this.plugin = plugin;
+    this.collapsedStatuses = this.loadCollapsedStatuses();
     // Capture the coordinator from the plugin (set by PluginLifecycleManager).
     // Mirrors how this.taskStateManager is passed explicitly via the constructor.
     this.taskUpdateCoordinator = plugin.taskUpdateCoordinator;
@@ -163,10 +174,30 @@ export class TaskListView extends ItemView {
       getContentEl: () => this.contentEl,
       getTaskListContainer: () => this.taskListContainer,
       getTasks: () => this.tasks,
+      getKeywordManager: () => this.keywordManager,
       getViewMode: () => this.getViewMode(),
       getSortMethod: () => this.getSortMethod(),
       getSearchQuery: () => this.getSearchQuery(),
       isCaseSensitive: () => this.isCaseSensitive,
+      isGroupedByStatus: () => this.isGroupedByStatus(),
+      getActiveStatusFilter: () => this.activeStatusFilter,
+      getCollapsedStatuses: () => this.collapsedStatuses,
+      onToggleSection: (keyword, sectionEl) =>
+        this.toggleStatusSection(keyword, sectionEl),
+      onStatusSummaryUpdated: (summary) => {
+        this.lastRenderedSectionKeywords = summary.sectionKeywords;
+        this.statusStrip.update(
+          summary.totalCount,
+          summary.entries,
+          summary.activeStatus,
+        );
+        this.toolbar.syncGroupingControls(
+          summary.grouped,
+          summary.showCollapseAll,
+          summary.allCollapsed,
+        );
+      },
+      getRecentlyMovedTaskKey: () => this.recentlyMovedTaskKey,
       getSavedScrollPosition: () => this.savedScrollPosition,
       transformForView: (tasks, mode, outClassifications) =>
         this.transformForView(tasks, mode, outClassifications),
@@ -256,6 +287,13 @@ export class TaskListView extends ItemView {
         this.updateSaveSearchBtnVisibility(query),
       mountIssuesSurface: (toolbar, indicatorHost) =>
         this.issuesSurface.mount(toolbar, indicatorHost),
+      isGroupedByStatus: () => this.isGroupedByStatus(),
+      onToggleGroupedByStatus: () => this.toggleGroupedByStatus(),
+      onToggleCollapseAll: () => this.toggleCollapseAllSections(),
+      mountStatusStrip: (toolbar) => this.statusStrip.mount(toolbar),
+    });
+    this.statusStrip = new TaskListStatusStrip({
+      onSelectStatus: (status) => this.selectStatusFilter(status),
     });
     this.mainTab = new TaskListMainTab({
       getApp: () => this.app,
@@ -378,6 +416,98 @@ export class TaskListView extends ItemView {
     this.contentEl.setAttr('data-sort-order', order);
   }
 
+  private loadCollapsedStatuses(): Set<string> {
+    const raw = this.plugin.settings.taskListCollapsedStatuses ?? [];
+    const normalized = new Set<string>();
+    for (const kw of raw) {
+      const key = normalizeTaskStatus(kw);
+      if (key.length > 0) normalized.add(key);
+    }
+    return normalized;
+  }
+
+  isGroupedByStatus(): boolean {
+    return this.plugin.settings.taskListGroupByStatus ?? true;
+  }
+
+  private persistCollapsedStatuses(): void {
+    this.plugin.settings.taskListCollapsedStatuses = Array.from(
+      this.collapsedStatuses,
+    );
+    this.searchSuggestions.debouncedSaveSettings();
+  }
+
+  private toggleGroupedByStatus(): void {
+    this.plugin.settings.taskListGroupByStatus = !this.isGroupedByStatus();
+    this.searchSuggestions.debouncedSaveSettings();
+    void this.refreshVisibleList(true);
+  }
+
+  private toggleCollapseAllSections(): void {
+    const keywords = this.lastRenderedSectionKeywords;
+    if (keywords.length === 0) return;
+    const allCollapsed = keywords.every((kw) => this.collapsedStatuses.has(kw));
+    if (allCollapsed) {
+      for (const kw of keywords) this.collapsedStatuses.delete(kw);
+    } else {
+      for (const kw of keywords) this.collapsedStatuses.add(kw);
+    }
+    this.persistCollapsedStatuses();
+    void this.refreshVisibleList(true);
+  }
+
+  private toggleStatusSection(keyword: string, sectionEl: HTMLLIElement): void {
+    const key = normalizeTaskStatus(keyword);
+    const wasCollapsed = this.collapsedStatuses.has(key);
+    const snapScrollTop = captureStickyCollapseScrollTarget(
+      this.taskListContainer,
+      sectionEl,
+      wasCollapsed,
+    );
+
+    if (wasCollapsed) {
+      this.collapsedStatuses.delete(key);
+    } else {
+      this.collapsedStatuses.add(key);
+    }
+    this.persistCollapsedStatuses();
+
+    void this.refreshVisibleList(snapScrollTop !== null).then(() => {
+      if (snapScrollTop !== null && this.taskListContainer) {
+        this.taskListContainer.scrollTop = snapScrollTop;
+        this.savedScrollPosition = snapScrollTop;
+      }
+    });
+  }
+
+  private selectStatusFilter(status: string | null): void {
+    this.activeStatusFilter = status ? normalizeTaskStatus(status) : null;
+    void this.refreshVisibleList(true);
+  }
+
+  private clearSettleHighlight(): void {
+    if (this.settleHighlightTimeout !== null) {
+      window.clearTimeout(this.settleHighlightTimeout);
+      this.settleHighlightTimeout = null;
+    }
+    this.recentlyMovedTaskKey = null;
+    this.taskListContainer
+      ?.querySelectorAll('.tsq-task-settled')
+      .forEach((el) => el.removeClass('tsq-task-settled'));
+  }
+
+  private markTaskRecentlyMoved(task: Task): void {
+    this.clearSettleHighlight();
+    this.recentlyMovedTaskKey = getTaskKey(task);
+    this.settleHighlightTimeout = window.setTimeout(() => {
+      this.settleHighlightTimeout = null;
+      this.recentlyMovedTaskKey = null;
+      this.taskListContainer
+        ?.querySelectorAll('.tsq-task-settled')
+        .forEach((el) => el.removeClass('tsq-task-settled'));
+    }, 1150);
+  }
+
   syncSortOrderButton(): void {
     this.toolbar.syncSortOrderButton();
   }
@@ -484,6 +614,7 @@ export class TaskListView extends ItemView {
     }
 
     // Update save button visibility and active indicator
+    this.activeStatusFilter = null;
     this.updateSaveSearchBtnVisibility(search.query);
 
     // Refresh the list
@@ -502,6 +633,7 @@ export class TaskListView extends ItemView {
       searchInputEl.value = query;
     }
     this.setSearchQuery(query);
+    this.activeStatusFilter = null;
     this.updateSaveSearchBtnVisibility(query);
     await this.refreshVisibleList(true);
   }
@@ -521,6 +653,7 @@ export class TaskListView extends ItemView {
       searchInputEl.value = '';
     }
     this.setSearchQuery('');
+    this.activeStatusFilter = null;
     this.setViewMode(this.plugin.settings.taskListViewMode);
     this.setSortMethod(this.plugin.settings.defaultSortMethod);
     this.setSortOrder(this.plugin.settings.defaultSortOrder ?? 'asc');
@@ -636,7 +769,27 @@ export class TaskListView extends ItemView {
     task: Task,
     nextState: string,
   ): Promise<TaskUpdateOutcome | void> {
-    return this.taskActions.updateTaskState(task, nextState);
+    const previousState = task.state;
+    const nextNormalized = normalizeTaskStatus(nextState);
+    const leftExclusiveStatus =
+      this.activeStatusFilter !== null &&
+      nextNormalized !== this.activeStatusFilter;
+
+    this.markTaskRecentlyMoved(task);
+    const outcome = await this.taskActions.updateTaskState(task, nextState);
+    if (outcome && outcome.status !== 'applied') {
+      this.clearSettleHighlight();
+      return outcome;
+    }
+
+    if (leftExclusiveStatus) {
+      this.statusStrip.pulseStatus(nextNormalized);
+      this.announceTaskStateChange(
+        { ...task, state: nextState },
+        previousState,
+      );
+    }
+    return outcome;
   }
 
   /**
@@ -864,6 +1017,7 @@ export class TaskListView extends ItemView {
 
     // Update task list filter with new keyword manager
     this.defaultSortOrder = this.plugin.settings.defaultSortOrder ?? 'asc';
+    this.collapsedStatuses = this.loadCollapsedStatuses();
     this.taskListFilter = new TaskListFilter(this.plugin, this.keywordManager);
 
     // Update task item renderer with new keyword manager and state manager
@@ -912,6 +1066,8 @@ export class TaskListView extends ItemView {
 
     // Cleanup toolbar timers and element references
     this.toolbar.cleanup();
+    this.statusStrip.destroy();
+    this.clearSettleHighlight();
 
     // Cleanup task refresh debounce timer
     if (this.taskRefreshTimeout) {

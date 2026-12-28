@@ -13,6 +13,7 @@ interface AppliedSnapshot {
   keywordTooltip: boolean;
   todosParentBlock: boolean;
   taskSounds: boolean;
+  taskListGroupByStatus: boolean;
 }
 
 /**
@@ -97,6 +98,7 @@ export class LogseqStyle {
       keywordTooltip: s.keywordTooltip,
       todosParentBlock: s.todosParentBlock,
       taskSounds: s.taskSounds,
+      taskListGroupByStatus: s.taskListGroupByStatus,
     };
 
     if (prev !== null) {
@@ -111,6 +113,9 @@ export class LogseqStyle {
       }
       if (prev.todosParentBlock !== s.todosParentBlock) {
         void this.plugin.scanVault?.();
+      }
+      if (prev.taskListGroupByStatus !== s.taskListGroupByStatus) {
+        this.plugin.updateTaskListViewSettings?.();
       }
     }
   }

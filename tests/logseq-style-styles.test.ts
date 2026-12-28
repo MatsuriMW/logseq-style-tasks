@@ -166,4 +166,33 @@ describe('Logseq Style Tasks stylesheet architecture', () => {
       RULES.some((r) => r.selector.includes('.tsq-ico-bot.is-fire .seg')),
     ).toBe(true);
   });
+
+  it('shares Task List --tsq-kw tokens across keyword badges, status pills, and sticky sections', () => {
+    const panelTokenRules = RULES.filter(
+      (r) =>
+        r.selector.includes('.todoseq-panel') && r.text.includes('--tsq-kw:'),
+    );
+    expect(panelTokenRules.length).toBeGreaterThan(10);
+    for (const rule of panelTokenRules) {
+      expect(rule.selector).toContain(':where(');
+      expect(rule.selector).toContain('.tsq-status-pill');
+      expect(rule.selector).toContain('.tsq-status-section');
+    }
+
+    expect(
+      RULES.some(
+        (r) =>
+          r.selector.includes('.tsq-status-section-header') &&
+          r.text.includes('position: sticky') &&
+          r.text.includes('justify-content: flex-start'),
+      ),
+    ).toBe(true);
+    expect(RULES.some((r) => r.selector.includes('.tsq-status-strip'))).toBe(
+      true,
+    );
+    expect(RAW_CSS).toContain('.todoseq-panel .tsq-status-pill.tsq-pill-pulse');
+    expect(RAW_CSS).toContain(
+      '.todoseq-panel .todoseq-task-item.tsq-task-settled::before',
+    );
+  });
 });

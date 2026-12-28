@@ -177,6 +177,11 @@ export function buildLogseqStyleGroups(
         control: { type: 'toggle', key: 'completedTaskStrikethrough' },
       },
       {
+        name: 'Group task list by status',
+        desc: 'Group tasks in the task list into collapsible status sections with sticky headers.',
+        control: { type: 'toggle', key: 'taskListGroupByStatus' },
+      },
+      {
         name: 'Task sounds',
         desc: 'Play a short, quiet sound when a task changes state. Silent while Obsidian is in the background.',
         control: { type: 'toggle', key: 'taskSounds' },

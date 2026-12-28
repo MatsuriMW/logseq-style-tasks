@@ -17,6 +17,8 @@ export interface LogseqStyleSettings {
   progressFractions: boolean; // a standalone "2/3" is progress, not a date
   keywordIcons: boolean; // animated icon in front of each keyword in the editor
   completedTaskStrikethrough: boolean; // show strikethrough on completed and archived tasks
+  taskListGroupByStatus: boolean; // group Task List rows into collapsible sticky status sections
+  taskListCollapsedStatuses: string[]; // collapsed status section keys in the Task List
   keywordTooltip: boolean; // "Task keyword: …" tooltip on keywords
   taskSounds: boolean; // short synthesized sound when a task changes state
   keywordClickAction: 'toggle' | 'note'; // what a click on a keyword in the editor does
@@ -41,6 +43,8 @@ export const DefaultLogseqStyleSettings: LogseqStyleSettings = {
   progressFractions: true,
   keywordIcons: true,
   completedTaskStrikethrough: false,
+  taskListGroupByStatus: true,
+  taskListCollapsedStatuses: [],
   keywordTooltip: true,
   taskSounds: true,
   keywordClickAction: 'toggle',

@@ -42,6 +42,14 @@ Task keywords (`TODO`, `DOING`, `DONE`, etc.) appear in bold font with per-keywo
 
 **Default**: Off
 
+### Group Task List by Status
+
+**Setting**: "Group task list by status" toggle (in **Logseq style**)
+
+**Description**: Group tasks in the Task List sidebar into collapsible status sections with sticky headers and live counts. This setting stays in sync with the grouping toggle button in the Task List toolbar.
+
+**Default**: On
+
 ## Reader View Settings
 
 ### Hide Task Properties in Reading View

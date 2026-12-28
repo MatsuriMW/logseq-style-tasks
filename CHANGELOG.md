@@ -1,5 +1,9 @@
 # Change Log
 
+## [Unreleased]
+
+- Added a live status count strip and collapsible sticky status sections to the Task List panel, so users can see per-status counts at a glance, fold unused groups, or click a status pill to focus on a single status without nested scrollbars.
+
 ## 1.2.1
 
 - Fixed Chinese and other input-method (IME) compositions being interrupted — committing raw pinyin or breaking candidate selection — while typing on indented lines or numbered lists (including across open notes when another note containing tasks autosaves).
