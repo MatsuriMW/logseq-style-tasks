@@ -93,6 +93,12 @@ export default [
           message:
             'Native `instanceof` does not match File, Blob, DOMRect or URL across windows (Obsidian 1.16). Use that object’s own window constructor, e.g. `doc.defaultView!.File`, or a duck-typed check.',
         },
+        {
+          selector:
+            "CallExpression[callee.property.name='dispatch'] > ObjectExpression > Property[key.name='selection'][value.property.name='selection']",
+          message:
+            'Do not dispatch `{ selection: view.state.selection }` to refresh decorations; it interrupts active IME compositions in CodeMirror 6. Use `EditorDecorationRefresher` / `refreshEditorDecorationsEffect` instead.',
+        },
       ],
     },
   },

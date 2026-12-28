@@ -9,6 +9,7 @@ import {
 } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { createKeywordRegexCache, stripTaskPrefixAndMeta } from './syntax';
+import { hasRefreshEditorDecorationsEffect } from '../utils/editor-refresh-effect';
 
 /**
  * Animated icon in front of each task keyword in the editor (Live Preview and
@@ -339,7 +340,12 @@ export function keywordIconsExtension(
             }
           }
         }
-        if (u.docChanged || u.viewportChanged || this.fires.size) {
+        if (
+          u.docChanged ||
+          u.viewportChanged ||
+          this.fires.size ||
+          hasRefreshEditorDecorationsEffect(u)
+        ) {
           this.decorations = this.build(u.view);
         }
       }
