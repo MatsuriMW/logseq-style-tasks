@@ -271,9 +271,13 @@ export function compactTimestampsExtension(
       );
     },
     update(deco, tr) {
+      const modeChanged =
+        tr.startState.field(editorLivePreviewField, false) !==
+        tr.state.field(editorLivePreviewField, false);
       if (
         !tr.docChanged &&
         !tr.selection &&
+        !modeChanged &&
         !tr.effects.some((effect) => effect.is(refreshEditorDecorationsEffect))
       ) {
         return deco;

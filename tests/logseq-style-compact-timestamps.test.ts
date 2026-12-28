@@ -2,7 +2,12 @@
  * @jest-environment jsdom
  */
 
-import { EditorState, EditorSelection, StateField } from '@codemirror/state';
+import {
+  EditorState,
+  EditorSelection,
+  StateEffect,
+  StateField,
+} from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { installObsidianDomMocks } from './helpers/obsidian-dom-mock';
 import {
@@ -14,9 +19,15 @@ import { compactTimestampsExtension } from '../src/logseq-style/compact-timestam
 import { applyCompactTimestampsInReader } from '../src/logseq-style/compact-timestamps-reader';
 import { refreshEditorDecorationsEffect } from '../src/utils/editor-refresh-effect';
 
+const setLivePreviewEffect = StateEffect.define<boolean>();
 const mockLivePreviewField = StateField.define<boolean>({
   create: () => true,
-  update: (v) => v,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setLivePreviewEffect)) return effect.value;
+    }
+    return value;
+  },
 });
 
 jest.mock('obsidian', () => ({
@@ -200,6 +211,25 @@ describe('compactTimestampsExtension (Live Preview)', () => {
     enabled = false;
     view.dispatch({ effects: refreshEditorDecorationsEffect.of(null) });
     expect(view.dom.querySelector('code.tsq-compact-ts')).toBeNull();
+    view.destroy();
+  });
+
+  it('rebuilds immediately when toggling between Live Preview and Source mode', () => {
+    const doc = [
+      '- DONE Task',
+      '  CLOSED: [2026-12-28 Mon 12:05]',
+      'Tail',
+    ].join('\n');
+    const view = createEditor(doc, true, doc.length);
+    expect(view.dom.querySelector('code.tsq-compact-ts')).not.toBeNull();
+
+    // Switch to Source mode without changing doc or selection.
+    view.dispatch({ effects: setLivePreviewEffect.of(false) });
+    expect(view.dom.querySelector('code.tsq-compact-ts')).toBeNull();
+
+    // Switch back to Live Preview without changing doc or selection.
+    view.dispatch({ effects: setLivePreviewEffect.of(true) });
+    expect(view.dom.querySelector('code.tsq-compact-ts')).not.toBeNull();
     view.destroy();
   });
 });
