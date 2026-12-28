@@ -50,6 +50,22 @@ Task keywords (`TODO`, `DOING`, `DONE`, etc.) appear in bold font with per-keywo
 
 **Default**: On
 
+### Compact Started and Closed Timestamps
+
+**Setting**: "Compact started and closed timestamps" toggle and "Compact timestamp format" text input (in **Logseq style**)
+
+**Description**: Visually folds standard `STARTED:` and `CLOSED:` metadata lines onto the end of the task line as a monospace code chip in Live Preview and Reading view. Underlying Markdown remains unchanged so search, sorting, Auto-Archive, and upstream compatibility are preserved. Source mode and any task block containing the cursor show the raw lines; clicking the chip jumps the cursor to edit them.
+
+Supported format tokens: `YYYY`, `YY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, `mm`, `ddd`. Same-day `STARTED` + `CLOSED` pairs shorten the end timestamp to time only (e.g. `261228-11:30 → 12:05`).
+
+**Defaults**: Off, format `YYMMDD-HH:mm`
+
+### Tag Cycle Groups
+
+**Setting**: **Settings → Logseq Style Tasks → Tag cycle groups**
+
+**Description**: Define custom ordered `#tag` groups (ASCII or CJK, separated by spaces or commas). Each group registers a `Cycle tags: <name>` command that cycles a line through `none → #tag1 → #tag2 → … → none` while keeping any trailing `^todoseq-...` block anchor intact.
+
 ## Reader View Settings
 
 ### Hide Task Properties in Reading View

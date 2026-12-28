@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 - Added a live status count strip and collapsible sticky status sections to the Task List panel, so users can see per-status counts at a glance, fold unused groups, or click a status pill to focus on a single status without nested scrollbars.
+- Added **Cycle all task states**, single-key **Cycle priority** (`none → [#A] → [#B] → [#C] → none`), and configurable **Tag cycle groups** commands for cycling custom `#tags` with hotkeys while keeping block anchors intact.
+- Added optional compact inline rendering for `STARTED:` and `CLOSED:` timestamps in Live Preview and Reading view with a customizable format (default `YYMMDD-HH:mm`), keeping underlying Markdown lines unchanged and expanding automatically when your cursor enters the task block.
+- Expanded `README.md` with a quick-start section for Keyword cycle groups and keyboard workflows.
 
 ## 1.2.1
 
