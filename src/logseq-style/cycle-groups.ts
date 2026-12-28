@@ -1,5 +1,6 @@
 import { Editor, MarkdownFileInfo, MarkdownView } from 'obsidian';
 import type TodoTracker from '../main';
+import type { KeywordManager } from '../utils/keyword-manager';
 import { CycleGroup } from './settings';
 
 /**
@@ -25,6 +26,67 @@ export function nextKeyword(group: CycleGroup, current: string): string {
   const keywords = cleanKeywords(group.keywords);
   const i = keywords.indexOf(current);
   return i === -1 ? keywords[0] : keywords[(i + 1) % keywords.length];
+}
+
+/**
+ * Return all non-archived keywords in workflow order:
+ * inactive -> active -> waiting -> completed.
+ */
+export function getAllCycleKeywords(keywordManager: KeywordManager): string[] {
+  const groups = [
+    'inactiveKeywords',
+    'activeKeywords',
+    'waitingKeywords',
+    'completedKeywords',
+  ] as const;
+  const collected: string[] = [];
+  for (const group of groups) {
+    for (const kw of keywordManager.getKeywordsForGroup(group)) {
+      collected.push(kw);
+    }
+  }
+  return cleanKeywords(collected);
+}
+
+/** Return the next keyword in `keywords`, wrapping around; null if empty. */
+export function nextFromList(
+  keywords: readonly string[],
+  current: string,
+): string | null {
+  if (keywords.length === 0) return null;
+  const normalized = current.trim().toUpperCase();
+  const idx = keywords.indexOf(normalized);
+  return idx === -1 ? keywords[0] : keywords[(idx + 1) % keywords.length];
+}
+
+/** Cycle the current task line through every configured non-archived state. */
+export function cycleAllTaskStates(
+  plugin: TodoTracker,
+  checking: boolean,
+  editor: Editor,
+  view: MarkdownView,
+): boolean {
+  const parser = plugin.getVaultScanner()?.getParser();
+  const keywordManager =
+    plugin.getVaultScanner()?.getKeywordManager() ?? plugin.keywordManager;
+  if (!parser || !keywordManager) return false;
+  const allKeywords = getAllCycleKeywords(keywordManager);
+  if (allKeywords.length === 0) return false;
+  if (checking) return true;
+
+  const lineNumber = editor.getCursor().line;
+  const line = editor.getLine(lineNumber);
+  const task = parser.parseLineAsTask(line, lineNumber, view.file?.path ?? '');
+  const target = nextFromList(allKeywords, task?.state ?? '');
+  if (!target) return false;
+  plugin.editorController.handleUpdateTaskCycleStateAtLine(
+    false,
+    lineNumber,
+    editor,
+    view,
+    target,
+  );
+  return true;
 }
 
 export function newCycleGroupId(): string {

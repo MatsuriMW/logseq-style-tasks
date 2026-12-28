@@ -832,7 +832,7 @@ describe('TodoTrackerSettingTab', () => {
       const groups = defs.filter((d): d is GroupDef => {
         return 'type' in d && d.type === 'group';
       });
-      expect(groups).toHaveLength(10);
+      expect(groups).toHaveLength(11);
       expect(groups.map((g) => g.heading)).toEqual([
         'Task list',
         'Task detection',
@@ -840,6 +840,7 @@ describe('TodoTrackerSettingTab', () => {
         'Task state transitions',
         'Logseq style',
         'Keyword cycle groups',
+        'Tag cycle groups',
         'Task dependencies',
         'Warning periods',
         'Auto-archive completed tasks',
