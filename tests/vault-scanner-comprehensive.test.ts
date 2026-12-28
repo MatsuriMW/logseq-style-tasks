@@ -1129,4 +1129,27 @@ TODO task outside blocks
       expect(typeof timestamp).toBe('number');
     });
   });
+
+  describe('structure revision deduplication', () => {
+    it('keeps structureRevision unchanged when only prose text changes on an existing line', async () => {
+      const file = new TFile('notes.md', 'notes.md', 'md');
+      mockApp.vault.cachedRead.mockResolvedValue(
+        '- TODO Parent\n  - First note',
+      );
+      await vaultScanner.scanFile(file);
+      const revAfterFirstScan = vaultScanner.getStructureRevision();
+
+      mockApp.vault.cachedRead.mockResolvedValue(
+        '- TODO Parent\n  - Edited note text',
+      );
+      await vaultScanner.scanFile(file);
+      expect(vaultScanner.getStructureRevision()).toBe(revAfterFirstScan);
+
+      mockApp.vault.cachedRead.mockResolvedValue(
+        '- TODO Parent\n  - Edited note text\n  - Second note',
+      );
+      await vaultScanner.scanFile(file);
+      expect(vaultScanner.getStructureRevision()).toBe(revAfterFirstScan + 1);
+    });
+  });
 });

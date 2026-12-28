@@ -913,5 +913,97 @@ describe('TaskDependencyManager', () => {
       expect(engine.getSnapshot().ready).toBe(false);
       expect(engine.getSnapshot().blockingKeys.size).toBe(0);
     });
+
+    it('skips rebuilds and onSnapshot when structureRevision advances on the empty fast path', () => {
+      const state = new TaskStateManager(createTestKeywordManager());
+      state.setTasks([task({ path: 'a.md', line: 0, text: 'plain task' })]);
+      let structureRevision = 1;
+      const onSnapshot = jest.fn();
+      const engine = new TaskDependencyManager(state, {
+        getStructuralSettings: () => ({ hierarchy: false, checkbox: false }),
+        getStructureRevision: () => structureRevision,
+        onSnapshot,
+      });
+
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+      const rebuildsAfterInit = engine.getRebuildCount();
+
+      structureRevision = 2;
+      expect(engine.getIssues()).toEqual([]);
+      expect(engine.getRebuildCount()).toBe(rebuildsAfterInit);
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('suppresses no-op onSnapshot when structureRevision changes without altering derived state, and notifies when it does', () => {
+      const state = new TaskStateManager(createTestKeywordManager());
+      state.setTasks([
+        task({ path: 'a.md', line: 0, text: 'parent' }),
+        task({ path: 'a.md', line: 1, indent: '  ', text: 'child' }),
+      ]);
+      let structureRevision = 1;
+      let entries: Map<
+        string,
+        Array<{
+          kind: 'heading' | 'prose' | 'checkbox' | 'archived';
+          path: string;
+          line: number;
+          indent: string;
+          indentLength: number;
+          quotePrefix: string;
+        }>
+      > = new Map();
+      const onSnapshot = jest.fn();
+      const engine = new TaskDependencyManager(state, {
+        getStructuralSettings: () => ({ hierarchy: true, checkbox: false }),
+        getStructureRevision: () => structureRevision,
+        getStructureEntries: () => entries,
+        onSnapshot,
+      });
+
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+      expect(engine.isBlocked('a.md:0')).toBe(true);
+
+      // Bump structureRevision with no effect on derived blocked state.
+      structureRevision = 2;
+      expect(engine.isBlocked('a.md:0')).toBe(true);
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+
+      // Adding a prose closure between parent and child unblocks the parent.
+      entries = new Map([
+        [
+          'a.md',
+          [
+            {
+              kind: 'prose',
+              path: 'a.md',
+              line: 0.5,
+              indent: '',
+              indentLength: 0,
+              quotePrefix: '',
+            },
+          ],
+        ],
+      ]);
+      structureRevision = 3;
+      expect(engine.isBlocked('a.md:0')).toBe(false);
+      expect(onSnapshot).toHaveBeenCalledTimes(2);
+    });
+
+    it('rebuilds immediately when structural settings toggle from false to true without clearCache()', () => {
+      const state = new TaskStateManager(createTestKeywordManager());
+      state.setTasks([
+        task({ path: 'a.md', line: 0, text: 'parent' }),
+        task({ path: 'a.md', line: 1, indent: '  ', text: 'child' }),
+      ]);
+      let hierarchy = false;
+      const engine = new TaskDependencyManager(state, {
+        getStructuralSettings: () => ({ hierarchy, checkbox: false }),
+        getStructureRevision: () => 1,
+      });
+
+      expect(engine.isBlocked('a.md:0')).toBe(false);
+      hierarchy = true;
+      expect(engine.isBlocked('a.md:0')).toBe(true);
+    });
   });
 });
