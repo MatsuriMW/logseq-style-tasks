@@ -195,4 +195,22 @@ describe('Logseq Style Tasks stylesheet architecture', () => {
       '.todoseq-panel .todoseq-task-item.tsq-task-settled::before',
     );
   });
+
+  it('defines Layer 6 compact inline timestamp styles', () => {
+    expect(
+      RULES.some(
+        (r) =>
+          r.selector.includes('.tsq-compact-ts') &&
+          r.text.includes('font-variant-numeric: tabular-nums'),
+      ),
+    ).toBe(true);
+    expect(
+      RULES.some(
+        (r) =>
+          r.selector.includes('.markdown-preview-view') &&
+          r.selector.includes('.tsq-compact-ts-hidden') &&
+          r.text.includes('display: none'),
+      ),
+    ).toBe(true);
+  });
 });

@@ -24,6 +24,7 @@ import {
 } from '../../services/task-update-coordinator';
 import { getTableCellIndex } from '../../utils/task-line-utils';
 import { markAgentDeckRecords } from '../../logseq-style/agent-deck-interop';
+import { applyCompactTimestampsInReader } from '../../logseq-style/compact-timestamps-reader';
 import { resolveDependencyMarker } from '../components/dependency-marker';
 import { getIssueKindLabel } from '../components/task-issues';
 import { ReaderPriorityPills } from './reader-priority-pills';
@@ -251,6 +252,13 @@ export class ReaderViewFormatter {
         await this.processDependencyMarkers(element, context);
 
         await this.processDateLines(element, context);
+
+        if (this.plugin.settings.compactTimestamps) {
+          applyCompactTimestampsInReader(
+            element,
+            this.plugin.settings.compactTimestampFormat,
+          );
+        }
 
         // Process DESCRIPTION lines. Same chunked-render caveat as above.
         await this.processDescriptionLines(element, context);

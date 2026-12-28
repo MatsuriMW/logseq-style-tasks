@@ -4197,6 +4197,7 @@ li.todoseq-embedded-task-item,
    Layer 3: Zero-specificity fallback palette (yields to Agent Deck & snippets)
    Layer 4: Keyword icons layout & one-shot animations
    Layer 5: Task List status count strip & collapsible sticky status sections
+   Layer 6: Compact inline timestamps (Live Preview & Reading view)
    ============================================================================ */
 
 /* ---------- Layer 1: Completed task strikethrough control ---------- */
@@ -5330,6 +5331,44 @@ body.tsq-no-completed-strikethrough
   .todoseq-panel .tsq-status-pill.tsq-pill-pulse,
   .todoseq-panel .todoseq-task-item.tsq-task-settled::before {
     animation: none;
+  }
+}
+
+/* ---------- Layer 6: Compact inline timestamps ---------- */
+
+.tsq-compact-ts {
+  display: inline-block;
+  margin-inline-start: 0.45em;
+  padding: 0 0.4em;
+  border-radius: var(--code-radius, var(--radius-s));
+  background-color: var(--code-background, var(--background-secondary));
+  color: var(--text-muted);
+  font-family: var(--font-monospace, var(--font-mono, monospace));
+  font-size: 0.82em;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  vertical-align: baseline;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.tsq-compact-ts:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.markdown-preview-view
+  :is(.todoseq-started-line, .todoseq-closed-line).tsq-compact-ts-hidden,
+.tsq-compact-ts-hidden {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tsq-compact-ts {
+    transition: none;
   }
 }
 
