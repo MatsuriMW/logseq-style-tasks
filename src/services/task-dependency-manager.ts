@@ -69,6 +69,8 @@ export class TaskDependencyManager {
   };
   private lastRevision = -1;
   private structureRevision = -1;
+  private usesStructure = false;
+  private lastStructuralSettings = { hierarchy: false, checkbox: false };
   private validationReady = true;
   private validationEpoch = 0;
   private snapshotValidationEpoch = -1;
@@ -123,6 +125,8 @@ export class TaskDependencyManager {
     this.validationEpoch++;
     this.snapshotValidationEpoch = -1;
     this.structureRevision = -1;
+    this.usesStructure = false;
+    this.lastStructuralSettings = { hierarchy: false, checkbox: false };
   }
 
   /**
@@ -254,11 +258,25 @@ export class TaskDependencyManager {
   private ensureFresh(): void {
     const revision = this.stateManager.getCommittedRevision();
     const structureRevision = this.options.getStructureRevision?.() ?? 0;
+    const structuralSettings = this.options.getStructuralSettings?.() ?? {
+      hierarchy: false,
+      checkbox: false,
+    };
+    const structuralSettingsChanged =
+      structuralSettings.hierarchy !== this.lastStructuralSettings.hierarchy ||
+      structuralSettings.checkbox !== this.lastStructuralSettings.checkbox;
+    const structureRelevant =
+      this.usesStructure ||
+      structuralSettings.hierarchy ||
+      structuralSettings.checkbox;
+
     if (
       revision === this.lastRevision &&
-      structureRevision === this.structureRevision &&
-      this.validationEpoch === this.snapshotValidationEpoch
+      this.validationEpoch === this.snapshotValidationEpoch &&
+      !structuralSettingsChanged &&
+      (!structureRelevant || structureRevision === this.structureRevision)
     ) {
+      this.structureRevision = structureRevision;
       return;
     }
     this.rebuild(this.stateManager.getCommittedTasks(), revision);
@@ -279,10 +297,16 @@ export class TaskDependencyManager {
       hierarchy: false,
       checkbox: false,
     };
+    this.lastStructuralSettings = {
+      hierarchy: structuralSettings.hierarchy,
+      checkbox: structuralSettings.checkbox,
+    };
     if (this.canSkipDependencyGraph(tasks, structuralSettings)) {
+      this.usesStructure = false;
       this.rebuildWithoutGraph(tasks, revision);
       return;
     }
+    this.usesStructure = true;
 
     this.tasksByKey = new Map(tasks.map((task) => [getTaskKey(task), task]));
     this.edges = [];
@@ -621,7 +645,15 @@ export class TaskDependencyManager {
   }
 
   private publishSnapshot(snapshot: DependencySnapshot): void {
+    const previous = this.snapshot;
     this.snapshot = snapshot;
+    if (
+      previous.revision !== -1 &&
+      previous.revision === snapshot.revision &&
+      dependencySnapshotsEqual(previous, snapshot)
+    ) {
+      return;
+    }
     try {
       this.options.onSnapshot?.(snapshot);
     } catch (error) {
@@ -700,6 +732,8 @@ export class TaskDependencyManager {
     this.lastRevision = -1;
     this.snapshotValidationEpoch = -1;
     this.structureRevision = -1;
+    this.usesStructure = false;
+    this.lastStructuralSettings = { hierarchy: false, checkbox: false };
   }
 
   private buildStructuralReasons(
@@ -1208,4 +1242,96 @@ export class TaskDependencyManager {
     }
     return cycles;
   }
+}
+
+function stringArraysEqual(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function stringSetsEqual(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const value of a) {
+    if (!b.has(value)) return false;
+  }
+  return true;
+}
+
+function dependencyIssuesEqual(
+  a: readonly DependencyIssue[],
+  b: readonly DependencyIssue[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.code !== right.code ||
+      left.kind !== right.kind ||
+      left.fingerprint !== right.fingerprint ||
+      left.message !== right.message ||
+      left.sourceKey !== right.sourceKey ||
+      left.reference !== right.reference ||
+      left.targetKey !== right.targetKey
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function dependencyReasonsEqual(
+  a: readonly DependencyReason[],
+  b: readonly DependencyReason[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.code !== right.code ||
+      left.message !== right.message ||
+      left.sourceKey !== right.sourceKey ||
+      left.sourcePath !== right.sourcePath ||
+      left.sourceLine !== right.sourceLine ||
+      left.reference !== right.reference ||
+      left.targetKey !== right.targetKey ||
+      left.targetLabel !== right.targetLabel ||
+      left.blocking !== right.blocking
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function dependencySnapshotsEqual(
+  a: DependencySnapshot,
+  b: DependencySnapshot,
+): boolean {
+  if (a.ready !== b.ready) return false;
+  if (!stringArraysEqual(a.blockedKeys, b.blockedKeys)) return false;
+  if (!stringSetsEqual(a.blockingKeys, b.blockingKeys)) return false;
+  if (!dependencyIssuesEqual(a.issues, b.issues)) return false;
+  if (a.reasonsByKey.size !== b.reasonsByKey.size) return false;
+  for (const [key, leftReasons] of a.reasonsByKey) {
+    const rightReasons = b.reasonsByKey.get(key);
+    if (!rightReasons || !dependencyReasonsEqual(leftReasons, rightReasons)) {
+      return false;
+    }
+  }
+  return true;
 }

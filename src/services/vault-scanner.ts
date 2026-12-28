@@ -18,7 +18,10 @@ import { IVaultScannerStatusProvider } from './property-search-engine';
 import { KeywordManager } from '../utils/keyword-manager';
 import { EventEmitter } from '../utils/event-emitter';
 import { yieldToEventLoop } from '../utils/event-loop';
-import { collectStructuralEntries } from '../utils/task-structure-entries';
+import {
+  collectStructuralEntries,
+  structuralEntriesEqual,
+} from '../utils/task-structure-entries';
 import type { StructuralEntry } from '../types/task-structure';
 
 // Define the event types that VaultScanner will emit
@@ -133,6 +136,8 @@ export class VaultScanner
     path: string,
     entries: readonly StructuralEntry[],
   ): void {
+    const previous = this.structuralEntriesByPath.get(path);
+    if (previous && structuralEntriesEqual(previous, entries)) return;
     this.structuralEntriesByPath.set(path, entries);
     this.structureRevision++;
   }

@@ -1,4 +1,7 @@
-import { collectStructuralEntries } from '../src/utils/task-structure-entries';
+import {
+  collectStructuralEntries,
+  structuralEntriesEqual,
+} from '../src/utils/task-structure-entries';
 import { createTestKeywordManager } from './helpers/test-helper';
 
 describe('structural entry collection', () => {
@@ -74,5 +77,46 @@ describe('structural entry collection', () => {
       kind: 'checkbox',
       checked: false,
     });
+  });
+
+  it('compares structural entries by value across all fields', () => {
+    const base = collectStructuralEntries(
+      ['# Heading', 'Some prose', '- [ ] box', 'ARCHIVED old'].join('\n'),
+      'note.md',
+      'markdown',
+      createTestKeywordManager(),
+    );
+    const same = collectStructuralEntries(
+      ['# Heading', 'Different prose text', '- [ ] box', 'ARCHIVED old'].join(
+        '\n',
+      ),
+      'note.md',
+      'markdown',
+      createTestKeywordManager(),
+    );
+    expect(structuralEntriesEqual(base, same)).toBe(true);
+
+    const addedLine = [...base, { ...base[1], line: 4 }];
+    expect(structuralEntriesEqual(base, addedLine)).toBe(false);
+
+    const changedChecked = base.map((item) =>
+      item.kind === 'checkbox' ? { ...item, checked: true } : item,
+    );
+    expect(structuralEntriesEqual(base, changedChecked)).toBe(false);
+
+    const changedHeading = base.map((item) =>
+      item.kind === 'heading' ? { ...item, text: 'Other heading' } : item,
+    );
+    expect(structuralEntriesEqual(base, changedHeading)).toBe(false);
+
+    const changedIndent = base.map((item) =>
+      item.kind === 'prose' ? { ...item, indent: '  ', indentLength: 2 } : item,
+    );
+    expect(structuralEntriesEqual(base, changedIndent)).toBe(false);
+
+    const changedArchived = base.map((item) =>
+      item.kind === 'heading' ? { ...item, archived: true } : item,
+    );
+    expect(structuralEntriesEqual(base, changedArchived)).toBe(false);
   });
 });

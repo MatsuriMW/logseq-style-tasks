@@ -215,3 +215,31 @@ function collectOrgEntries(
 
   return entries;
 }
+
+/** Value equality for published structural entries so unchanged scans keep their revision. */
+export function structuralEntriesEqual(
+  a: readonly StructuralEntry[],
+  b: readonly StructuralEntry[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.kind !== right.kind ||
+      left.path !== right.path ||
+      left.line !== right.line ||
+      left.indent !== right.indent ||
+      left.indentLength !== right.indentLength ||
+      left.quotePrefix !== right.quotePrefix ||
+      left.headingLevel !== right.headingLevel ||
+      left.text !== right.text ||
+      left.checked !== right.checked ||
+      left.archived !== right.archived
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
