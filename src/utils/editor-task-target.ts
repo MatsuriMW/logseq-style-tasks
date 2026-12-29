@@ -246,6 +246,34 @@ function findMatchingDrawerStart(
   return -1;
 }
 
+function findOwnedDrawerEnd(
+  source: EditorLineReader,
+  startLine: number,
+  taskIsQuoted: boolean,
+  taskQuotePrefix: string,
+): number {
+  const startLineText = source.getLine(startLine);
+  if (typeof startLineText !== 'string' || !isDrawerStartLine(startLineText)) {
+    return -1;
+  }
+  const { prefix } = stripQuoteOrIndent(startLineText);
+  if (taskIsQuoted && !prefix.includes('>')) return -1;
+  if (taskQuotePrefix && !prefix.includes(taskQuotePrefix.trim())) {
+    return -1;
+  }
+  if (!taskIsQuoted && prefix.includes('>')) return -1;
+
+  const maxLines = source.lineCount ? source.lineCount() : undefined;
+  for (let k = startLine + 1; maxLines === undefined || k < maxLines; k++) {
+    const inner = source.getLine(k);
+    if (typeof inner !== 'string') return -1;
+    if (isDrawerCloseLine(inner)) return k;
+    if (inner === '' && maxLines === undefined) return -1;
+    if (inner.trim() !== '' && !inner.includes(':')) return -1;
+  }
+  return -1;
+}
+
 function isOwnedMetadataRange(
   source: EditorLineReader,
   candidate: MatchedTaskLine,
@@ -261,25 +289,12 @@ function isOwnedMetadataRange(
     if (line.trim() === '') continue;
 
     if (isDrawerStartLine(line)) {
-      const { prefix } = stripQuoteOrIndent(line);
-      if (taskIsQuoted && !prefix.includes('>')) return false;
-      if (taskQuotePrefix && !prefix.includes(taskQuotePrefix.trim())) {
-        return false;
-      }
-      if (!taskIsQuoted && prefix.includes('>')) return false;
-
-      let closedAt = -1;
-      const maxLines = source.lineCount ? source.lineCount() : undefined;
-      for (let k = j + 1; maxLines === undefined || k < maxLines; k++) {
-        const inner = source.getLine(k);
-        if (typeof inner !== 'string') return false;
-        if (isDrawerCloseLine(inner)) {
-          closedAt = k;
-          break;
-        }
-        if (inner === '' && maxLines === undefined) return false;
-        if (inner.trim() !== '' && !inner.includes(':')) return false;
-      }
+      const closedAt = findOwnedDrawerEnd(
+        source,
+        j,
+        taskIsQuoted,
+        taskQuotePrefix,
+      );
       if (closedAt < 0) return false;
       j = closedAt;
       continue;
@@ -298,6 +313,62 @@ function isOwnedMetadataRange(
   }
 
   return true;
+}
+
+/**
+ * Find the 0-based line index of the last contiguous metadata line owned by
+ * `task` (date lines, `DESCRIPTION:`, or closed `:PROPERTIES:` drawers).
+ * Stops at blank lines and non-metadata lines; returns `task.lineNumber` when
+ * the task has no owned metadata immediately below it.
+ */
+export function findTaskMetadataBlockEnd(
+  source: EditorLineReader,
+  task: MatchedTaskLine,
+): number {
+  const taskIndent = getTaskIndentForOwnership(task);
+  const taskIsQuoted = taskIndent.includes('>');
+  const taskQuotePrefix = taskIndent.match(/(?:>[ \t]*)+/)?.[0] ?? '';
+  const maxLines = source.lineCount ? source.lineCount() : undefined;
+  let lastOwnedLine = task.lineNumber;
+
+  for (
+    let j = task.lineNumber + 1;
+    maxLines === undefined || j < maxLines;
+    j++
+  ) {
+    const line = source.getLine(j);
+    if (typeof line !== 'string' || line.trim() === '') {
+      break;
+    }
+
+    if (isDrawerStartLine(line)) {
+      const closedAt = findOwnedDrawerEnd(
+        source,
+        j,
+        taskIsQuoted,
+        taskQuotePrefix,
+      );
+      if (closedAt < 0) break;
+      lastOwnedLine = closedAt;
+      j = closedAt;
+      continue;
+    }
+
+    if (getOwnedDateLineType(line, taskIndent) !== null) {
+      lastOwnedLine = j;
+      continue;
+    }
+
+    if (parseDescriptionLineInfo(line) !== null) {
+      if (taskIsQuoted && !line.startsWith('>')) break;
+      lastOwnedLine = j;
+      continue;
+    }
+
+    break;
+  }
+
+  return lastOwnedLine;
 }
 
 /**

@@ -253,6 +253,28 @@ describe('compactTimestampsExtension (Live Preview)', () => {
     ]);
     view.destroy();
   });
+
+  it('folds STARTED/CLOSED on bold inline timestamp tasks and footnote tasks', () => {
+    const doc = [
+      '- **10:30** DONE Bullet with bold time',
+      '  CLOSED: [2026-12-28 Mon 10:45]',
+      '',
+      '**09：15** DOING Plain with fullwidth bold time',
+      'STARTED: [2026-12-28 Mon 09:15]',
+      '',
+      '[^1]: DONE Footnote task',
+      'CLOSED: [2026-12-28 Mon 11:00]',
+      'Tail',
+    ].join('\n');
+    const view = createEditor(doc, true, doc.length);
+    const chips = Array.from(view.dom.querySelectorAll('code.tsq-compact-ts'));
+    expect(chips.map((el) => el.textContent)).toEqual([
+      '✓ 261228-10:45',
+      '261228-09:15 →',
+      '✓ 261228-11:00',
+    ]);
+    view.destroy();
+  });
 });
 
 describe('applyCompactTimestampsInReader', () => {

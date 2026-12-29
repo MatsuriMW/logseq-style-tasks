@@ -18,7 +18,7 @@ import {
   parseMetadataTimestampLine,
   type ParsedMetadataTimestamp,
 } from './compact-timestamps';
-import { createKeywordRegexCache } from './syntax';
+import { BOLD_TIME_STAMP_REGEX, createKeywordRegexCache } from './syntax';
 
 export interface CompactTimestampConfig {
   keywords: string[];
@@ -74,7 +74,7 @@ interface OwnedTimestampLine {
 }
 
 const TASK_PREFIX_RE =
-  /^([ \t]*(?:>[ \t]*)*)(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[.\][ \t]+)?|(#{1,6}[ \t]+))?(.*)$/;
+  /^([ \t]*(?:>[ \t]*)*)(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[.\][ \t]+)?|(#{1,6}[ \t]+)|(\[\^\d+\]:[ \t]+))?(.*)$/;
 
 function selectionIntersectsRange(
   state: EditorState,
@@ -95,10 +95,12 @@ function getTaskIndentIfTaskLine(
 ): string | null {
   const match = TASK_PREFIX_RE.exec(lineText);
   if (!match) return null;
-  const rest = match[3];
+  const rest = match[4].replace(BOLD_TIME_STAMP_REGEX, '');
   if (!keywordRe.test(rest)) return null;
   const quoteOrIndent = match[1];
   const headingPrefix = match[2];
+  const footnotePrefix = match[3];
+  if (footnotePrefix && quoteOrIndent.trim() === '') return '';
   return headingPrefix && quoteOrIndent.trim() === ''
     ? headingPrefix
     : quoteOrIndent;

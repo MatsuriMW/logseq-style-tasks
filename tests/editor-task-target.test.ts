@@ -1,6 +1,7 @@
 import { setTodosParentBlock } from '../src/logseq-style/todos-parent';
 import { TaskParser } from '../src/parser/task-parser';
 import {
+  findTaskMetadataBlockEnd,
   isTaskMetadataLine,
   matchTaskLineAt,
   resolveEditorTaskTarget,
@@ -327,6 +328,87 @@ describe('editor-task-target', () => {
 
       setTodosParentBlock(false);
       expect(parser.hasAnyKeyword(content)).toBe(false);
+    });
+  });
+
+  describe('findTaskMetadataBlockEnd', () => {
+    it('returns task line when no owned metadata follows', () => {
+      const lines = ['- TODO Standalone', '- Next bullet'];
+      const target = matchTaskLineAt(readerOf(lines), 0, parser)!;
+      expect(findTaskMetadataBlockEnd(readerOf(lines), target)).toBe(0);
+    });
+
+    it('walks contiguous date lines, DESCRIPTION, and closed PROPERTIES drawer', () => {
+      const lines = [
+        '- DONE Ship feature',
+        '  STARTED: [2026-12-29 Tue 16:00]',
+        '  SCHEDULED: <2026-12-29 Tue>',
+        '  CLOSED: [2026-12-29 Tue 16:30]',
+        '  DESCRIPTION: Release notes ready',
+        '  :PROPERTIES:',
+        '  ID: abc-123',
+        '  :END:',
+        '  - Subtask detail',
+      ];
+      const target = matchTaskLineAt(readerOf(lines), 0, parser)!;
+      expect(findTaskMetadataBlockEnd(readerOf(lines), target)).toBe(7);
+    });
+
+    it('stops at blank lines and ignores unowned or unclosed blocks', () => {
+      const withBlank = [
+        '- DOING Active',
+        '  STARTED: [2026-12-29 Tue 16:00]',
+        '',
+        '  SCHEDULED: <2026-12-30 Wed>',
+      ];
+      const target1 = matchTaskLineAt(readerOf(withBlank), 0, parser)!;
+      expect(findTaskMetadataBlockEnd(readerOf(withBlank), target1)).toBe(1);
+
+      const unclosedDrawer = [
+        '- TODO Open drawer',
+        '  STARTED: [2026-12-29 Tue 16:00]',
+        '  :PROPERTIES:',
+        '  ID: missing-end',
+      ];
+      const target2 = matchTaskLineAt(readerOf(unclosedDrawer), 0, parser)!;
+      expect(findTaskMetadataBlockEnd(readerOf(unclosedDrawer), target2)).toBe(
+        1,
+      );
+    });
+
+    it('supports quoted tasks and todos: children', () => {
+      const quoted = [
+        '> DOING Quoted task',
+        '> STARTED: [2026-12-29 Tue 16:00]',
+        '> DESCRIPTION: Context',
+        'Outside line',
+      ];
+      const targetQ = matchTaskLineAt(readerOf(quoted), 0, parser)!;
+      expect(findTaskMetadataBlockEnd(readerOf(quoted), targetQ)).toBe(2);
+
+      const quotedMismatchedDesc = [
+        '> DOING Quoted task',
+        '> STARTED: [2026-12-29 Tue 16:00]',
+        'DESCRIPTION: Unquoted',
+      ];
+      const targetQM = matchTaskLineAt(
+        readerOf(quotedMismatchedDesc),
+        0,
+        parser,
+      )!;
+      expect(
+        findTaskMetadataBlockEnd(readerOf(quotedMismatchedDesc), targetQM),
+      ).toBe(1);
+
+      setTodosParentBlock(true);
+      const todos = [
+        '- todos:',
+        '  - Pack bag',
+        '    SCHEDULED: <2026-12-30 Wed>',
+        '  - Book flight',
+      ];
+      const targetT = matchTaskLineAt(readerOf(todos), 1, parser)!;
+      expect(findTaskMetadataBlockEnd(readerOf(todos), targetT)).toBe(2);
     });
   });
 });
