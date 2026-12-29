@@ -16,6 +16,8 @@ import {
   listMutationPage,
 } from './integration/helpers/profile';
 
+const TEST_PLUGIN_ID = 'logseq-style-tasks';
+
 type ScannerApi = {
   isScanning: () => boolean;
   isObsidianInitializing: () => boolean;
@@ -27,7 +29,7 @@ function installScanner(scanner: Partial<ScannerApi>): void {
   (window as unknown as { app: unknown }).app = {
     plugins: {
       plugins: {
-        todoseq: { vaultScanner: scanner },
+        [TEST_PLUGIN_ID]: { vaultScanner: scanner },
       },
     },
   };
@@ -68,6 +70,7 @@ describe('scanIdlePage', () => {
 
     const start = performance.now();
     const res = await scanIdlePage({
+      pluginId: TEST_PLUGIN_ID,
       pollMs: 10,
       startTimeoutMs: 2_000,
       idleTimeoutMs: 5_000,
@@ -86,7 +89,12 @@ describe('scanIdlePage', () => {
     });
 
     await expect(
-      scanIdlePage({ pollMs: 10, startTimeoutMs: 200, idleTimeoutMs: 150 }),
+      scanIdlePage({
+        pluginId: TEST_PLUGIN_ID,
+        pollMs: 10,
+        startTimeoutMs: 200,
+        idleTimeoutMs: 150,
+      }),
     ).rejects.toThrow(/still scanning|did not go idle/);
   });
 
@@ -97,7 +105,12 @@ describe('scanIdlePage', () => {
     });
 
     await expect(
-      scanIdlePage({ pollMs: 10, startTimeoutMs: 150, idleTimeoutMs: 150 }),
+      scanIdlePage({
+        pluginId: TEST_PLUGIN_ID,
+        pollMs: 10,
+        startTimeoutMs: 150,
+        idleTimeoutMs: 150,
+      }),
     ).rejects.toThrow(/initial scan/);
   });
 
@@ -105,7 +118,12 @@ describe('scanIdlePage', () => {
     installScanner({});
 
     await expect(
-      scanIdlePage({ pollMs: 10, startTimeoutMs: 50, idleTimeoutMs: 50 }),
+      scanIdlePage({
+        pluginId: TEST_PLUGIN_ID,
+        pollMs: 10,
+        startTimeoutMs: 50,
+        idleTimeoutMs: 50,
+      }),
     ).rejects.toThrow(/vaultScanner/);
   });
 });
@@ -189,6 +207,7 @@ describe('stateStablePage', () => {
     }, 40);
 
     const res = await stateStablePage({
+      pluginId: TEST_PLUGIN_ID,
       pollMs: 10,
       stableForMs: 120,
       timeoutMs: 5_000,
@@ -204,6 +223,7 @@ describe('stateStablePage', () => {
     installScanner({ ...FULL_SCANNER, getTasks: () => [{}, {}, {}] });
 
     const res = await stateStablePage({
+      pluginId: TEST_PLUGIN_ID,
       pollMs: 10,
       stableForMs: 80,
       timeoutMs: 2_000,
@@ -224,7 +244,12 @@ describe('stateStablePage', () => {
     });
 
     await expect(
-      stateStablePage({ pollMs: 15, stableForMs: 200, timeoutMs: 300 }),
+      stateStablePage({
+        pluginId: TEST_PLUGIN_ID,
+        pollMs: 15,
+        stableForMs: 200,
+        timeoutMs: 300,
+      }),
     ).rejects.toThrow(/never stabilised/);
   });
 
@@ -232,7 +257,12 @@ describe('stateStablePage', () => {
     installScanner({});
 
     await expect(
-      stateStablePage({ pollMs: 10, stableForMs: 50, timeoutMs: 200 }),
+      stateStablePage({
+        pluginId: TEST_PLUGIN_ID,
+        pollMs: 10,
+        stableForMs: 50,
+        timeoutMs: 200,
+      }),
     ).rejects.toThrow(/getTasks/);
   });
 });

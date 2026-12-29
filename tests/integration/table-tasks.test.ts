@@ -8,6 +8,7 @@ import {
 } from './helpers/assertions';
 import { Page } from 'playwright';
 import { readEditorContent } from './helpers/editor-utils';
+import { PLUGIN_ID } from './helpers/harness';
 
 let page: Page;
 
@@ -87,11 +88,11 @@ test.describe('Table cell tasks', () => {
       editor.setCursor({ line, ch: editor.getLine(line).length });
     });
 
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
       const cmd = app.commands.executeCommandById.bind(app.commands);
-      cmd('todoseq:cycle-task-state');
-    });
+      cmd(`${pluginId}:cycle-task-state`);
+    }, PLUGIN_ID);
 
     await page.waitForTimeout(500);
 
@@ -192,10 +193,10 @@ test.describe('Table cell tasks', () => {
     });
 
     // First complete the DOING task to add a CLOSED date
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
       const cmd = app.commands.executeCommandById.bind(app.commands);
-      app.plugins.plugins.todoseq.settings.trackClosedDate = true;
+      app.plugins.plugins[pluginId].settings.trackClosedDate = true;
       const editor = app.workspace.activeLeaf?.view?.editor;
       for (let i = 0; i < editor.lineCount(); i++) {
         if (
@@ -205,8 +206,8 @@ test.describe('Table cell tasks', () => {
           break;
         }
       }
-      cmd('todoseq:cycle-task-state');
-    });
+      cmd(`${pluginId}:cycle-task-state`);
+    }, PLUGIN_ID);
     await page.waitForTimeout(600);
     let content = await readEditorContent(page);
     expect(content).toContain('DONE Table task two with description');
@@ -251,7 +252,7 @@ test.describe('Table cell tasks', () => {
   test('legacy triple-bracket cell CLOSED is removed with no residue on un-complete', async () => {
     // Seed the fixture row with the historic [[[...]]] tag produced by the
     // old double-wrapping writer, then rescan so the plugin re-parses it.
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
       const file = app.vault.getAbstractFileByPath('table-tasks.md');
       await app.vault.process(file, (data: string) =>
@@ -260,10 +261,10 @@ test.describe('Table cell tasks', () => {
           '| DONE Table task two with description<br>CLOSED: [[[2026-09-21 Mon 20:48]]]<br>',
         ),
       );
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.trackClosedDate = true;
       await plugin.vaultScanner.scanVault();
-    });
+    }, PLUGIN_ID);
 
     await page.evaluate(async () => {
       const app = (window as any).app;

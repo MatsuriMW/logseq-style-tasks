@@ -3,6 +3,7 @@ import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { readVaultFile, openFileInEditor } from './helpers/editor-utils';
 import { runCommandById } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -46,23 +47,26 @@ test.describe('Recurrence integrity', () => {
    *  the editor command's line-only reparse, which does not carry stable
    *  identity for a same-title row. */
   async function completeTaskDirect(text: string): Promise<void> {
-    const result = await page.evaluate(async (needle: string) => {
-      const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
-      const task = plugin.taskStateManager
-        .getTasks()
-        .find((candidate: any) => candidate.text === needle);
-      if (!task) return { ok: false, reason: 'task not found' };
-      const outcome = await plugin.taskUpdateCoordinator.updateTaskState(
-        task,
-        'DONE',
-        'task-list',
-      );
-      return {
-        ok: outcome?.status === 'applied',
-        reason: outcome?.reason ?? outcome?.status,
-      };
-    }, text);
+    const result = await page.evaluate(
+      async ({ needle, pluginId }) => {
+        const app = (window as any).app;
+        const plugin = app.plugins.plugins[pluginId];
+        const task = plugin.taskStateManager
+          .getTasks()
+          .find((candidate: any) => candidate.text === needle);
+        if (!task) return { ok: false, reason: 'task not found' };
+        const outcome = await plugin.taskUpdateCoordinator.updateTaskState(
+          task,
+          'DONE',
+          'task-list',
+        );
+        return {
+          ok: outcome?.status === 'applied',
+          reason: outcome?.reason ?? outcome?.status,
+        };
+      },
+      { needle: text, pluginId: PLUGIN_ID },
+    );
     expect(result.ok).toBe(true);
   }
 
@@ -206,9 +210,9 @@ test.describe('Recurrence integrity', () => {
         `| Task | Note |\n|------|------|\n| TODO Table date target<br>SCHEDULED: <${today}> | keep |\n`,
       );
 
-      const outcome = await page.evaluate(async () => {
+      const outcome = await page.evaluate(async (pluginId) => {
         const app = (window as any).app;
-        const plugin = app.plugins.plugins.todoseq;
+        const plugin = app.plugins.plugins[pluginId];
         const view = app.workspace.activeLeaf?.view;
         const editor = view?.editor;
         if (!editor) return { status: 'no-editor' };
@@ -241,7 +245,7 @@ test.describe('Recurrence integrity', () => {
           newDate: new Date(2026, 5, 25),
         });
         return { status: result?.status, reason: result?.reason };
-      });
+      }, PLUGIN_ID);
 
       expect(outcome).toEqual({
         status: 'failed',
@@ -270,7 +274,7 @@ test.describe('Recurrence integrity', () => {
     expect(before).not.toBeNull();
     const initialDate = before!.match(/SCHEDULED: <(\d{4}-\d{2}-\d{2})/)?.[1];
 
-    const edited = await page.evaluate(async () => {
+    const edited = await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
       const view = app.workspace.activeLeaf?.view;
       const editor = view?.editor;
@@ -285,7 +289,7 @@ test.describe('Recurrence integrity', () => {
             { line: i, ch: line.length },
           );
           if (typeof view.save === 'function') await view.save();
-          const plugin = app.plugins.plugins.todoseq;
+          const plugin = app.plugins.plugins[pluginId];
           const file = view.file;
           if (plugin?.vaultScanner?.processIncrementalChange && file) {
             await plugin.vaultScanner.processIncrementalChange(file);
@@ -294,7 +298,7 @@ test.describe('Recurrence integrity', () => {
         }
       }
       return false;
-    });
+    }, PLUGIN_ID);
     expect(edited).toBe(true);
 
     await expect

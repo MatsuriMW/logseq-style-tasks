@@ -11,6 +11,7 @@ import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { openTodoseqPanel, waitForTaskListVisible } from './helpers/assertions';
 import { baselineVaultPaths } from './helpers/vault-setup';
+import { PLUGIN_ID } from './helpers/harness';
 
 const EXTRA_NOTE = 'nested/residue-note.md';
 const EXTRA_TASKS = [`${EXTRA_NOTE}:2`, `${EXTRA_NOTE}:3`] as const;
@@ -41,14 +42,14 @@ interface VaultProbe {
 }
 
 async function probeVault(): Promise<VaultProbe> {
-  return page.evaluate(async () => {
+  return page.evaluate(async (pluginId) => {
     const app = (window as any).app;
     const workspace = app.workspace;
     const rootSplit = workspace.rootSplit;
-    const plugin = app.plugins?.plugins?.todoseq;
+    const plugin = app.plugins?.plugins?.[pluginId];
     const tlLeaf = workspace.getLeavesOfType('todoseq-view')[0];
     const tlView = tlLeaf?.view;
-    const pluginDir = '.obsidian/plugins/todoseq';
+    const pluginDir = `.obsidian/plugins/${pluginId}`;
     const adapter = app.vault.adapter;
 
     const read = async (path: string): Promise<string | null> => {
@@ -96,7 +97,7 @@ async function probeVault(): Promise<VaultProbe> {
         ),
       ),
     };
-  });
+  }, PLUGIN_ID);
 }
 
 async function bakeTaskListFilter(): Promise<void> {
@@ -111,7 +112,7 @@ async function bakeTaskListFilter(): Promise<void> {
 
 async function seedExtraNote(): Promise<void> {
   await page.evaluate(
-    async ({ note, content }) => {
+    async ({ note, content, pluginId }) => {
       const app = (window as any).app;
       const folder = note.split('/')[0];
       if (!app.vault.getAbstractFileByPath(folder)) {
@@ -150,11 +151,12 @@ async function seedExtraNote(): Promise<void> {
         });
       }
 
-      await app.plugins.plugins.todoseq.vaultScanner.scanVault();
+      await app.plugins.plugins[pluginId].vaultScanner.scanVault();
     },
     {
       note: EXTRA_NOTE,
       content: `# Residue\n\n- [ ] TODO Residue one #residue077\n- [ ] TODO Residue two #residue077\n`,
+      pluginId: PLUGIN_ID,
     },
   );
 }

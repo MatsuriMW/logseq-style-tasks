@@ -4,7 +4,9 @@
 
 # Get the absolute path of the workspace
 WORKSPACE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PLUGIN_DIR="$WORKSPACE_DIR/.obsidian/plugins/todoseq"
+PLUGIN_ID="$(node -p "require('$WORKSPACE_DIR/manifest.json').id")"
+PLUGIN_NAME="$(node -p "require('$WORKSPACE_DIR/manifest.json').name")"
+PLUGIN_DIR="$WORKSPACE_DIR/.obsidian/plugins/$PLUGIN_ID"
 
 # Create plugin directory if it doesn't exist
 mkdir -p "$PLUGIN_DIR"
@@ -17,4 +19,4 @@ cp "$WORKSPACE_DIR/styles.css" "$PLUGIN_DIR/"
 cp "$WORKSPACE_DIR/manifest.json" "$PLUGIN_DIR/"
 
 echo "✅ Plugin files copied to: $PLUGIN_DIR"
-echo "🔄 Reload the TODOseq plugin in Obsidian to apply changes"
+echo "🔄 Reload the $PLUGIN_NAME plugin in Obsidian to apply changes"

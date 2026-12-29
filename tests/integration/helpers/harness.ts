@@ -29,15 +29,25 @@ const PLUGIN_BUILD_DIR = REPO_ROOT;
 
 const MANIFEST_PATH = path.join(REPO_ROOT, 'manifest.json');
 
+const MANIFEST_DATA = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
+  id?: string;
+  name?: string;
+};
+
 /** Plugin ID read directly from manifest.json so forks never drift from the build. */
 export const PLUGIN_ID: string = (() => {
-  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
-    id?: string;
-  };
-  if (!manifest.id) {
+  if (!MANIFEST_DATA.id) {
     throw new Error(`manifest.json has no id: ${MANIFEST_PATH}`);
   }
-  return manifest.id;
+  return MANIFEST_DATA.id;
+})();
+
+/** Plugin display name read directly from manifest.json so settings-tab navigation tracks forks. */
+export const PLUGIN_NAME: string = (() => {
+  if (!MANIFEST_DATA.name) {
+    throw new Error(`manifest.json has no name: ${MANIFEST_PATH}`);
+  }
+  return MANIFEST_DATA.name;
 })();
 
 /** Baseline plugin settings committed to the repo for deterministic test starts. */

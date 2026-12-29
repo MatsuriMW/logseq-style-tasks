@@ -29,6 +29,18 @@ const REPO_ROOT = path.resolve(
   '..',
 );
 
+// Derived locally from manifest.json for the same Jest CJS reason as REPO_ROOT.
+const MANIFEST_PATH = path.join(REPO_ROOT, 'manifest.json');
+const PLUGIN_ID: string = (() => {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
+    id?: string;
+  };
+  if (!manifest.id) {
+    throw new Error(`manifest.json has no id: ${MANIFEST_PATH}`);
+  }
+  return manifest.id;
+})();
+
 let metricsSession: CDPSession | null = null;
 let profileSession: CDPSession | null = null;
 
@@ -204,6 +216,8 @@ export async function measureScenario(
 // logic (tests/perf-harness-settle.test.ts).
 
 export interface ScanIdleOptions {
+  /** Plugin ID key under `app.plugins.plugins`. */
+  pluginId: string;
   /** Poll interval while waiting. */
   pollMs: number;
   /** Bound for "initial scan has completed at least once". */
@@ -233,19 +247,20 @@ export async function scanIdlePage(
   const w = window as unknown as {
     app?: {
       plugins?: {
-        plugins?: {
-          todoseq?: {
+        plugins?: Record<
+          string,
+          {
             vaultScanner?: {
               isScanning?: () => boolean;
               isObsidianInitializing?: () => boolean;
               hasCompletedInitialScan?: () => boolean;
             };
-          };
-        };
+          }
+        >;
       };
     };
   };
-  const scanner = w.app?.plugins?.plugins?.todoseq?.vaultScanner;
+  const scanner = w.app?.plugins?.plugins?.[opts.pluginId]?.vaultScanner;
   if (
     !scanner ||
     typeof scanner.isScanning !== 'function' ||
@@ -253,7 +268,7 @@ export async function scanIdlePage(
     typeof scanner.hasCompletedInitialScan !== 'function'
   ) {
     throw new Error(
-      'todoseq vaultScanner settle API missing ' +
+      `${opts.pluginId} vaultScanner settle API missing ` +
         '(isScanning/isObsidianInitializing/hasCompletedInitialScan) — ' +
         'reconcile the perf harness with the live scanner API',
     );
@@ -372,6 +387,7 @@ export async function listQuiescentPage(
  */
 export async function waitForScanIdle(page: Page): Promise<ScanIdleResult> {
   return page.evaluate(scanIdlePage, {
+    pluginId: PLUGIN_ID,
     pollMs: 50,
     startTimeoutMs: 30_000,
     idleTimeoutMs: 120_000,
@@ -390,6 +406,8 @@ export async function waitForListSettled(
 }
 
 export interface StateStableOptions {
+  /** Plugin ID key under `app.plugins.plugins`. */
+  pluginId: string;
   pollMs: number;
   /** The count must hold still this long before the settle counts as done. */
   stableForMs: number;
@@ -418,20 +436,21 @@ export async function stateStablePage(
   const w = window as unknown as {
     app?: {
       plugins?: {
-        plugins?: {
-          todoseq?: {
+        plugins?: Record<
+          string,
+          {
             vaultScanner?: {
               getTasks?: () => unknown[];
             };
-          };
-        };
+          }
+        >;
       };
     };
   };
-  const scanner = w.app?.plugins?.plugins?.todoseq?.vaultScanner;
+  const scanner = w.app?.plugins?.plugins?.[opts.pluginId]?.vaultScanner;
   if (!scanner || typeof scanner.getTasks !== 'function') {
     throw new Error(
-      'todoseq vaultScanner.getTasks missing — reconcile the perf ' +
+      `${opts.pluginId} vaultScanner.getTasks missing — reconcile the perf ` +
         'harness with the live scanner API',
     );
   }
@@ -530,6 +549,7 @@ export async function waitForStateStable(
   page: Page,
 ): Promise<StateStableResult> {
   return page.evaluate(stateStablePage, {
+    pluginId: PLUGIN_ID,
     pollMs: 100,
     stableForMs: 750,
     timeoutMs: 60_000,

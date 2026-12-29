@@ -61,6 +61,12 @@ const EXEMPT_REASONS = {
     'CodeMirror ViewPlugin/table-DOM glue; residual editor/CodeMirror branches are integration-owned (plans 160/161).',
   'src/view/task-list/task-list-view.ts':
     'TaskListView facade; residual onOpen/full-render/navigation wiring is integration-owned (plan 161).',
+  'src/logseq-style/settings-ui.ts':
+    'Obsidian Setting API form builder; DOM wiring is covered by settings integration tests.',
+  'src/logseq-style/sounds.ts':
+    'Web Audio API cues and debounced editor/vault sound listeners; browser audio context is runtime-owned.',
+  'src/logseq-style/keyword-icons.ts':
+    'CodeMirror 6 ViewPlugin SVG icon decorations and one-shot CSS animation state; editor DOM is runtime-owned.',
 };
 const EXEMPT_FILES = Object.keys(EXEMPT_REASONS);
 

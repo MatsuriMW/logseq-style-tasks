@@ -6,6 +6,7 @@ import {
   waitForTaskListVisible,
   getTaskCount,
 } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -73,9 +74,9 @@ test.describe('Property search', () => {
     // The full build is held open so the request provably arrives during a pass.
     // The build count is the regression pin (it ran once before the fix, twice
     // after); the search afterwards is the user-visible consequence check.
-    const result = await page.evaluate(async () => {
+    const result = await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       const engine = plugin.propertySearchEngine;
       const originalBuild =
         engine.initializePropertyCacheSinglePass.bind(engine);
@@ -128,7 +129,7 @@ test.describe('Property search', () => {
       engine.processPendingUpdates = originalIncremental;
       const matches = await engine.searchProperties('[project:alpha]');
       return { rebuildBuilds, matches: [...matches] };
-    });
+    }, PLUGIN_ID);
 
     expect(result.rebuildBuilds).toBe(2);
     expect(result.matches).toContain('with-properties.md');

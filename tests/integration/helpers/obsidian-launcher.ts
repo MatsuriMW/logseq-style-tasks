@@ -242,7 +242,7 @@ async function logObservedRuntime(page: Page): Promise<void> {
  * `--vault=` flag is needed).
  *
  * The plugin is pre-enabled via community-plugins.json, so we wait for it to
- * load by polling `app.plugins.plugins['todoseq']` rather than calling
+ * load by polling `app.plugins.plugins[PLUGIN_ID]` rather than calling
  * `setEnable(true)` (which races against the load lifecycle).
  */
 export async function launchObsidian(): Promise<{

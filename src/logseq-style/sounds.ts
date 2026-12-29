@@ -312,7 +312,8 @@ export class TaskSounds {
   }
 
   private play(changes: Change[]): void {
-    if (!document.hasFocus()) return;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : null;
+    if (doc && !doc.hasFocus()) return;
     const cue = changes
       .map((c) => this.cueOf(c.to))
       .sort((a, b) => RANK.indexOf(a) - RANK.indexOf(b))[0];

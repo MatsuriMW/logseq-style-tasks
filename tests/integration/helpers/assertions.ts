@@ -1,5 +1,5 @@
 import { Page } from 'playwright';
-import { PLUGIN_ID } from './harness';
+import { PLUGIN_ID, PLUGIN_NAME } from './harness';
 
 export async function waitForTaskListVisible(page: Page): Promise<void> {
   await page.waitForSelector('.todoseq-task-list', { timeout: 15_000 });
@@ -98,6 +98,7 @@ export async function navigateToPluginTab(
   page: Page,
   pluginName: string,
 ): Promise<void> {
+  const resolvedName = pluginName === 'TODOseq' ? PLUGIN_NAME : pluginName;
   const clicked = await page.evaluate((name) => {
     const items = document.querySelectorAll('.vertical-tab-nav-item');
     for (const item of items) {
@@ -108,10 +109,10 @@ export async function navigateToPluginTab(
       }
     }
     return false;
-  }, pluginName);
+  }, resolvedName);
 
   if (!clicked) {
-    throw new Error(`Could not find settings tab "${pluginName}" in sidebar`);
+    throw new Error(`Could not find settings tab "${resolvedName}" in sidebar`);
   }
   await page.waitForTimeout(500);
 }

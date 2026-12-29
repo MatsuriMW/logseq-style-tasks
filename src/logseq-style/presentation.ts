@@ -59,8 +59,14 @@ export class LogseqPresentationController {
   }
 
   sync(): void {
-    if (typeof document !== 'undefined') {
-      this.trackedDocs.add(document);
+    const mainDoc =
+      typeof activeDocument !== 'undefined'
+        ? activeDocument
+        : typeof activeWindow !== 'undefined'
+          ? activeWindow.document
+          : undefined;
+    if (mainDoc) {
+      this.trackedDocs.add(mainDoc);
     }
 
     const hideStrikethrough = !this.plugin.settings.completedTaskStrikethrough;

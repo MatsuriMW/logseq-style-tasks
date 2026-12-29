@@ -3,6 +3,7 @@ import { Page } from 'playwright';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { openFileInEditor } from './helpers/editor-utils';
+import { PLUGIN_ID } from './helpers/harness';
 
 /**
  * A trailing block anchor must keep Obsidian's native `.cm-blockid` styling.
@@ -34,14 +35,14 @@ let page: Page;
 
 async function writeFixture(): Promise<void> {
   await page.evaluate(
-    async ({ path, body }) => {
+    async ({ path, body, pluginId }) => {
       const app = (window as any).app;
       const existing = app.vault.getAbstractFileByPath(path);
       if (existing) await app.vault.modify(existing, body);
       else await app.vault.create(path, body);
-      await app.commands.executeCommandById('todoseq:rescan-vault');
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
     },
-    { path: `${FILE}.md`, body: BODY },
+    { path: `${FILE}.md`, body: BODY, pluginId: PLUGIN_ID },
   );
   await page.waitForTimeout(500);
 }

@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
+import { PLUGIN_ID, PLUGIN_NAME } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -49,32 +50,38 @@ async function setArchiveSettings(
   page: Page,
   settings: Record<string, unknown>,
 ): Promise<void> {
-  await page.evaluate((patch) => {
-    const app = (window as any).app;
-    const plugin = app.plugins.plugins.todoseq;
-    Object.assign(plugin.settings.taskArchive, patch);
-    void plugin.saveSettings();
-  }, settings);
+  await page.evaluate(
+    ({ patch, pluginId }) => {
+      const app = (window as any).app;
+      const plugin = app.plugins.plugins[pluginId];
+      Object.assign(plugin.settings.taskArchive, patch);
+      void plugin.saveSettings();
+    },
+    { patch: settings, pluginId: PLUGIN_ID },
+  );
 }
 
 async function rescan(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    await app.commands.executeCommandById('todoseq:rescan-vault');
-  });
+    await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
+  }, PLUGIN_ID);
   await page.waitForTimeout(600);
 }
 
 async function readStates(page: Page): Promise<Record<string, string>> {
-  return page.evaluate((file) => {
-    const app = (window as any).app;
-    const tasks = app.plugins.plugins.todoseq.taskStateManager.getTasks();
-    const states: Record<string, string> = {};
-    for (const t of tasks) {
-      if (t.path === file) states[t.text] = t.state;
-    }
-    return states;
-  }, FILE);
+  return page.evaluate(
+    ({ file, pluginId }) => {
+      const app = (window as any).app;
+      const tasks = app.plugins.plugins[pluginId].taskStateManager.getTasks();
+      const states: Record<string, string> = {};
+      for (const t of tasks) {
+        if (t.path === file) states[t.text] = t.state;
+      }
+      return states;
+    },
+    { file: FILE, pluginId: PLUGIN_ID },
+  );
 }
 
 async function readNoticeContainer(page: Page): Promise<string> {
@@ -85,10 +92,12 @@ async function readNoticeContainer(page: Page): Promise<string> {
 }
 
 async function runDialogApply(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    await app.commands.executeCommandById('todoseq:archive-completed-tasks');
-  });
+    await app.commands.executeCommandById(
+      `${pluginId}:archive-completed-tasks`,
+    );
+  }, PLUGIN_ID);
   await page.waitForSelector('.todoseq-archive-modal', { timeout: 5000 });
   await page.waitForTimeout(200);
   await page.click('.todoseq-archive-modal .mod-cta');
@@ -176,10 +185,12 @@ test.describe('Auto-archive on vault scan', () => {
     await runDialogApply(page);
     expect((await readStates(page))['Old task']).toBeUndefined();
 
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
-      await app.commands.executeCommandById('todoseq:archive-undo-last-run');
-    });
+      await app.commands.executeCommandById(
+        `${pluginId}:archive-undo-last-run`,
+      );
+    }, PLUGIN_ID);
     await page.waitForTimeout(500);
 
     expect((await readStates(page))['Old task']).toBe('DONE');
@@ -204,7 +215,7 @@ test.describe('Auto-archive on vault scan', () => {
     // Notices are transient — query immediately. The auto-run notice is
     // 10s; the rescan just completed so it must still be visible.
     const noticeText = await readNoticeContainer(page);
-    expect(noticeText).toContain('TODOseq auto-archived 1 task');
+    expect(noticeText).toContain(`${PLUGIN_NAME} auto-archived 1 task`);
 
     // The Undo button reuses the shared undo flow.
     const undoBtn = await page.evaluate(() => {

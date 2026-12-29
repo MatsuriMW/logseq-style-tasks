@@ -11,6 +11,22 @@ import {
 } from '../src/logseq-style/agent-deck-interop';
 import { installObsidianDomMocks } from './helpers/obsidian-dom-mock';
 
+function buildCompletedList(text: string): HTMLDivElement {
+  const container = document.createElement('div');
+  const ul = document.createElement('ul');
+  const li = document.createElement('li');
+  const kw = document.createElement('span');
+  kw.className = 'todoseq-keyword-formatted todoseq-completed-keyword';
+  kw.textContent = 'DONE';
+  const body = document.createElement('span');
+  body.className = 'todoseq-completed-task-text';
+  body.textContent = text;
+  li.append(kw, body);
+  ul.appendChild(li);
+  container.appendChild(ul);
+  return container;
+}
+
 describe('agent deck records', () => {
   beforeAll(() => {
     installObsidianDomMocks();
@@ -27,10 +43,7 @@ describe('agent deck records', () => {
   });
 
   it('marks a completed reading-view list item that belongs to Agent Deck', () => {
-    const container = document.createElement('div');
-    container.innerHTML =
-      '<ul><li><span class="todoseq-keyword-formatted todoseq-completed-keyword">DONE</span>' +
-      '<span class="todoseq-completed-task-text"> 🤖 10:00-10:12 project -> summary</span></li></ul>';
+    const container = buildCompletedList(' 🤖 10:00-10:12 project -> summary');
 
     markAgentDeckRecords(container);
 
@@ -39,10 +52,7 @@ describe('agent deck records', () => {
   });
 
   it('leaves hand-written completed tasks untouched', () => {
-    const container = document.createElement('div');
-    container.innerHTML =
-      '<ul><li><span class="todoseq-keyword-formatted todoseq-completed-keyword">DONE</span>' +
-      '<span class="todoseq-completed-task-text"> 手写任务</span></li></ul>';
+    const container = buildCompletedList(' 手写任务');
 
     markAgentDeckRecords(container);
 
@@ -55,13 +65,23 @@ describe('agent deck records', () => {
 
   it('marks a table cell without leaking onto neighbouring rows', () => {
     const container = document.createElement('div');
-    container.innerHTML =
-      '<table><tbody>' +
-      '<tr><td><span class="todoseq-keyword-formatted todoseq-completed-keyword">DONE</span>' +
-      '<span class="todoseq-completed-task-text"> 🤖 10:00-10:12 summary</span></td></tr>' +
-      '<tr><td><span class="todoseq-keyword-formatted todoseq-completed-keyword">DONE</span>' +
-      '<span class="todoseq-completed-task-text"> 手写任务</span></td></tr>' +
-      '</tbody></table>';
+    const table = document.createElement('table');
+    const tbody = document.createElement('tbody');
+    for (const text of [' 🤖 10:00-10:12 summary', ' 手写任务']) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      const kw = document.createElement('span');
+      kw.className = 'todoseq-keyword-formatted todoseq-completed-keyword';
+      kw.textContent = 'DONE';
+      const body = document.createElement('span');
+      body.className = 'todoseq-completed-task-text';
+      body.textContent = text;
+      td.append(kw, body);
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    container.appendChild(table);
 
     markAgentDeckRecords(container);
 
@@ -72,7 +92,11 @@ describe('agent deck records', () => {
 
   it('does nothing when no completed spans are rendered', () => {
     const container = document.createElement('div');
-    container.innerHTML = '<ul><li>TODO 未完成的任务</li></ul>';
+    const ul = document.createElement('ul');
+    const li = document.createElement('li');
+    li.textContent = 'TODO 未完成的任务';
+    ul.appendChild(li);
+    container.appendChild(ul);
 
     expect(() => markAgentDeckRecords(container)).not.toThrow();
     expect(

@@ -12,6 +12,7 @@ import {
   runCommandById,
   waitForTaskListVisible,
 } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 
 const BLOCKER = 'dependency-blocker.md';
 const DEPENDENT = 'dependency-dependent.md';
@@ -136,7 +137,7 @@ async function writeDependencyFixture(
   missingAnchor = false,
 ): Promise<void> {
   await page.evaluate(
-    async ({ blocker, dependent, blockerBody, dependentContent }) => {
+    async ({ blocker, dependent, blockerBody, dependentContent, pluginId }) => {
       const app = (window as any).app;
       const write = async (path: string, content: string) => {
         const existing = app.vault.getAbstractFileByPath(path);
@@ -148,13 +149,14 @@ async function writeDependencyFixture(
       };
       await write(blocker, blockerBody);
       await write(dependent, dependentContent);
-      await app.commands.executeCommandById('todoseq:rescan-vault');
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
     },
     {
       blocker: BLOCKER,
       dependent: DEPENDENT,
       blockerBody: BLOCKER_BODY,
       dependentContent: body,
+      pluginId: PLUGIN_ID,
     },
   );
   await page.waitForTimeout(800);
@@ -213,10 +215,10 @@ async function completeTaskByCommand(
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     const completed = await page.evaluate(
-      ({ taskText }) => {
+      ({ taskText, pluginId }) => {
         const app = (window as any).app;
         const path = app.workspace.activeLeaf?.view?.file?.path;
-        const task = app.plugins?.plugins?.todoseq?.taskStateManager
+        const task = app.plugins?.plugins?.[pluginId]?.taskStateManager
           ?.getTasks?.()
           .find(
             (candidate: any) =>
@@ -224,7 +226,7 @@ async function completeTaskByCommand(
           );
         return Boolean(task?.completed);
       },
-      { taskText: text },
+      { taskText: text, pluginId: PLUGIN_ID },
     );
     if (completed) return;
     await setCursorToTaskLine(page, basename, text);
@@ -241,7 +243,7 @@ test.describe('task dependencies', () => {
     const embed = 'urgency-embed.md';
 
     await page.evaluate(
-      async ({ prerequisitePath, dependentPath, embedPath }) => {
+      async ({ prerequisitePath, dependentPath, embedPath, pluginId }) => {
         const app = (window as any).app;
         const write = async (path: string, content: string) => {
           const existing = app.vault.getAbstractFileByPath(path);
@@ -294,12 +296,13 @@ test.describe('task dependencies', () => {
             '',
           ].join('\n'),
         );
-        await app.commands.executeCommandById('todoseq:rescan-vault');
+        await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
       },
       {
         prerequisitePath: prerequisite,
         dependentPath: dependent,
         embedPath: embed,
+        pluginId: PLUGIN_ID,
       },
     );
     await page.waitForTimeout(800);
@@ -388,7 +391,7 @@ test.describe('task dependencies', () => {
     });
     const writeCoefficient = async (value: number | null) =>
       page.evaluate(
-        async ({ path, coefficient }) => {
+        async ({ path, coefficient, pluginId }) => {
           const app = (window as any).app;
           const adapter = app.vault.adapter;
           if (coefficient === null) {
@@ -399,23 +402,26 @@ test.describe('task dependencies', () => {
               `urgency.blocking.coefficient = ${coefficient}\n`,
             );
           }
-          const plugin = app.plugins.plugins.todoseq;
+          const plugin = app.plugins.plugins[pluginId];
           await plugin.vaultScanner.updateSettings(plugin.settings);
         },
-        { path: coefficientFile.path, coefficient: value },
+        { path: coefficientFile.path, coefficient: value, pluginId: PLUGIN_ID },
       );
     const restoreCoefficientFile = async () =>
-      page.evaluate(async ({ path, content }) => {
-        const app = (window as any).app;
-        const adapter = app.vault.adapter;
-        if (content === null) {
-          if (await adapter.exists(path)) await adapter.remove(path);
-        } else {
-          await adapter.write(path, content);
-        }
-        const plugin = app.plugins.plugins.todoseq;
-        await plugin.vaultScanner.updateSettings(plugin.settings);
-      }, coefficientFile);
+      page.evaluate(
+        async ({ path, content, pluginId }) => {
+          const app = (window as any).app;
+          const adapter = app.vault.adapter;
+          if (content === null) {
+            if (await adapter.exists(path)) await adapter.remove(path);
+          } else {
+            await adapter.write(path, content);
+          }
+          const plugin = app.plugins.plugins[pluginId];
+          await plugin.vaultScanner.updateSettings(plugin.settings);
+        },
+        { ...coefficientFile, pluginId: PLUGIN_ID },
+      );
 
     // Reloading +3 -> 0 must repaint an open embed even though no task changed.
     try {
@@ -449,13 +455,16 @@ test.describe('task dependencies', () => {
 
     // Removing the edge returns both tasks to their base score and the
     // dependent's earlier path wins the tie again.
-    await page.evaluate(async (path) => {
-      const app = (window as any).app;
-      const file = app.vault.getAbstractFileByPath(path);
-      if (!file) throw new Error(`Missing ${path}`);
-      await app.vault.modify(file, '- [ ] TODO Alpha dependent\n');
-      await app.commands.executeCommandById('todoseq:rescan-vault');
-    }, dependent);
+    await page.evaluate(
+      async ({ path, pluginId }) => {
+        const app = (window as any).app;
+        const file = app.vault.getAbstractFileByPath(path);
+        if (!file) throw new Error(`Missing ${path}`);
+        await app.vault.modify(file, '- [ ] TODO Alpha dependent\n');
+        await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
+      },
+      { path: dependent, pluginId: PLUGIN_ID },
+    );
     await page.waitForTimeout(900);
 
     await openInReadingMode('urgency-embed');
@@ -577,14 +586,14 @@ test.describe('task dependencies', () => {
 
     // The embedded list keeps the marker immediately after the checkbox.
     await page.evaluate(
-      async ({ path, body }) => {
+      async ({ path, body, pluginId }) => {
         const app = (window as any).app;
         const existing = app.vault.getAbstractFileByPath(path);
         if (existing) await app.vault.modify(existing, body);
         else await app.vault.create(path, body);
-        await app.commands.executeCommandById('todoseq:rescan-vault');
+        await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
       },
-      { path: EMBEDDED, body: EMBEDDED_BODY },
+      { path: EMBEDDED, body: EMBEDDED_BODY, pluginId: PLUGIN_ID },
     );
     await openInReadingMode('dependency-embedded');
     const embeddedRow = page
@@ -760,7 +769,7 @@ test.describe('task dependencies', () => {
     ).toBe('1');
 
     // Repair the missing anchor in the blocker note, then rescan.
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
       const file = app.vault.getAbstractFileByPath('dependency-blocker.md');
       if (!file) throw new Error('Blocker file missing');
@@ -768,8 +777,8 @@ test.describe('task dependencies', () => {
         file,
         '# Dependency Blocker\n\n- [ ] TODO Blocker task ^blocker\n- [ ] TODO Anchor carrier ^missing\n',
       );
-      await app.commands.executeCommandById('todoseq:rescan-vault');
-    });
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
+    }, PLUGIN_ID);
     await page.waitForTimeout(1000);
 
     await openFileInEditor(page, 'dependency-dependent');
@@ -827,7 +836,7 @@ test.describe('task dependencies', () => {
 
   test('copy ID, copy anchor and add-as-blocker use the real clipboard and menu', async () => {
     await page.evaluate(
-      async ({ path, body }) => {
+      async ({ path, body, pluginId }) => {
         const app = (window as any).app;
         // A leaf left open from an earlier test can keep a stale buffer; close
         // it so readVaultFile reads the rewritten fixture rather than old text.
@@ -837,10 +846,11 @@ test.describe('task dependencies', () => {
         const existing = app.vault.getAbstractFileByPath(path);
         if (existing) await app.vault.modify(existing, body);
         else await app.vault.create(path, body);
-        await app.commands.executeCommandById('todoseq:rescan-vault');
+        await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
       },
       {
         path: `${CLIPBOARD_FILE}.md`,
+        pluginId: PLUGIN_ID,
         body: [
           '# Clipboard Actions',
           '',
@@ -907,15 +917,18 @@ test.describe('task dependencies', () => {
       .poll(
         () =>
           page.evaluate(
-            (anchor) => {
-              const plugin = (window as any).app?.plugins?.plugins?.todoseq;
+            ({ anchor, pluginId }) => {
+              const plugin = (window as any).app?.plugins?.plugins?.[pluginId];
               return Boolean(
                 plugin?.taskStateManager
                   ?.getTasks?.()
                   .some((task: any) => task.embedReference === anchor),
               );
             },
-            anchorLink.match(/\^[A-Za-z0-9][\w-]*/)?.[0],
+            {
+              anchor: anchorLink.match(/\^[A-Za-z0-9][\w-]*/)?.[0],
+              pluginId: PLUGIN_ID,
+            },
           ),
         { timeout: 5_000 },
       )
@@ -1042,14 +1055,17 @@ test.describe('task dependencies', () => {
     await expect
       .poll(
         () =>
-          page.evaluate((anchor) => {
-            const plugin = (window as any).app?.plugins?.plugins?.todoseq;
-            return Boolean(
-              plugin?.taskStateManager
-                ?.getTasks?.()
-                .some((task: any) => task.embedReference === anchor),
-            );
-          }, drawerAnchor),
+          page.evaluate(
+            ({ anchor, pluginId }) => {
+              const plugin = (window as any).app?.plugins?.plugins?.[pluginId];
+              return Boolean(
+                plugin?.taskStateManager
+                  ?.getTasks?.()
+                  .some((task: any) => task.embedReference === anchor),
+              );
+            },
+            { anchor: drawerAnchor, pluginId: PLUGIN_ID },
+          ),
         { timeout: 5_000 },
       )
       .toBe(true);

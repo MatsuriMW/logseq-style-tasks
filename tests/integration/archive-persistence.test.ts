@@ -6,6 +6,7 @@ import {
   navigateToPluginTab,
   closeSettings,
 } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -18,13 +19,13 @@ let settingsPage: Page;
 async function readPersistedMappings(): Promise<
   { source: string; enabled: boolean; target: string }[]
 > {
-  return page.evaluate(async () => {
+  return page.evaluate(async (pluginId) => {
     const app = (window as any).app;
     const data = await app.vault.adapter.read(
-      '.obsidian/plugins/todoseq/data.json',
+      `.obsidian/plugins/${pluginId}/data.json`,
     );
     return JSON.parse(data).taskArchive?.stateMappings ?? [];
-  });
+  }, PLUGIN_ID);
 }
 
 /**
@@ -34,10 +35,12 @@ async function readPersistedMappings(): Promise<
  * object is shared, so persistence semantics are identical either way.
  */
 async function openDialogAndLocate(): Promise<Page> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    await app.commands.executeCommandById('todoseq:archive-completed-tasks');
-  });
+    await app.commands.executeCommandById(
+      `${pluginId}:archive-completed-tasks`,
+    );
+  }, PLUGIN_ID);
   for (const candidate of [page, settingsPage]) {
     const found = await candidate.$('.todoseq-archive-modal').catch(() => null);
     if (found) {
@@ -65,15 +68,15 @@ test.describe('Archive mapping persistence (lost-update fix)', () => {
 
   test.beforeEach(async () => {
     await resetVaultState(page);
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.taskArchive.autoArchiveEnabled = false;
       plugin.settings.taskArchive.stateMappings = [];
       plugin.settings.additionalCompletedKeywords = [];
       void plugin.saveSettings();
       void plugin.recreateParser();
-    });
+    }, PLUGIN_ID);
     await page.waitForTimeout(400);
   });
 
@@ -115,16 +118,16 @@ test.describe('Archive mapping persistence (lost-update fix)', () => {
 
   test('dialog change does not resurrect or drop unrendered stored entries', async () => {
     // Seed three stored entries; NEVER has no settings row (removed keyword).
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.taskArchive.stateMappings = [
         { source: 'DONE', enabled: true, target: 'ARCHIVED' },
         { source: 'CANCELED', enabled: false, target: 'ARCHIVED' },
         { source: 'NEVER', enabled: false, target: 'ARCHIVED' },
       ];
       void plugin.saveSettings();
-    });
+    }, PLUGIN_ID);
 
     settingsPage = await openSettings(page);
     await navigateToPluginTab(settingsPage, 'TODOseq');
