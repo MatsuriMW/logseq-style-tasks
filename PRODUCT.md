@@ -2,6 +2,8 @@
 
 <!-- impeccable:product-schema 1 -->
 
+> **Fork notice**: This repository builds **Logseq Style Tasks** (plugin ID: `logseq-style-tasks`), a fork of **TODOseq**. It keeps all upstream TODOseq capabilities below and adds Logseq-inspired workflows: implicit tasks inside `- todos:` blocks, Task List status count strip and collapsible sticky status sections, hotkey cycle groups (`cycle-all-task-states`, `cycle-priority`, custom tag cycle groups), compact inline `STARTED:` / `CLOSED:` timestamps, keyword icons/sounds, and unstruck completed tasks by default. See `README.md` and `ARCHITECTURE.md` for fork-specific behavior.
+
 ## Platform
 
 web
