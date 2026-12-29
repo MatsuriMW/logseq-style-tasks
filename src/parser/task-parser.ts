@@ -58,7 +58,10 @@ import {
   HEADING_PREFIX_SOURCE,
   escapeRegExp,
 } from '../utils/patterns';
-import { applyTodosParent } from '../logseq-style/todos-parent';
+import {
+  applyTodosParent,
+  hasTodosParentBlock,
+} from '../logseq-style/todos-parent';
 
 type RegexPair = { test: RegExp; capture: RegExp };
 
@@ -589,7 +592,7 @@ export class TaskParser implements ITaskParser {
         return true;
       }
     }
-    return false;
+    return hasTodosParentBlock(content);
   }
 
   /**

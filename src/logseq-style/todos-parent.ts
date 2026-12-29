@@ -73,6 +73,15 @@ export function isTodosChild(
 }
 
 /**
+ * Fast-path check for whether `content` contains a `todos:` parent item,
+ * reusing the exact `HEAD` pattern as `applyTodosParent`.
+ */
+export function hasTodosParentBlock(content: string): boolean {
+  if (!enabled || !/todos/i.test(content)) return false;
+  return content.split('\n').some((line) => HEAD.test(line));
+}
+
+/**
  * Rewrite the lines of a file so that the plain children of every "todos:"
  * item carry an explicit TODO. Line count and positions are unchanged.
  */

@@ -149,7 +149,9 @@ Copy the task at the current cursor position to today's daily note and update th
 
 ### Add scheduled date
 
-Add a scheduled date to the task at the current cursor position, defaulted to the current date.
+Add a scheduled date to the task at the current cursor position, defaulted to the current date, and select the date value for immediate editing. If the task already has a `SCHEDULED:` line, the cursor jumps to it and selects the existing date instead of adding a duplicate.
+
+Also works when the cursor is on one of the task's owned metadata lines (`SCHEDULED:`, `DEADLINE:`, `STARTED:`, `CLOSED:`, `DESCRIPTION:`) or inside its closed `:PROPERTIES:` drawer, so you can run **Add scheduled date** and **Add deadline date** back-to-back without moving the cursor back to the task line. Direct children of a `- todos:` block, heading tasks, footnote tasks (including custom keywords), and bare keyword lines without trailing whitespace (such as `- TODO` or `# TODO`) are supported.
 
 ```txt
 TODO example task
@@ -158,7 +160,9 @@ SCHEDULED: <2026-01-16>
 
 ### Add deadline date
 
-Add a deadline date to the task at the current cursor position, defaulted to the current date.
+Add a deadline date to the task at the current cursor position, defaulted to the current date, and select the date value for immediate editing. If the task already has a `DEADLINE:` line, the cursor jumps to it and selects the existing date instead of adding a duplicate.
+
+Also works when the cursor is on one of the task's owned metadata lines (`SCHEDULED:`, `DEADLINE:`, `STARTED:`, `CLOSED:`, `DESCRIPTION:`) or inside its closed `:PROPERTIES:` drawer, so you can run **Add scheduled date** and **Add deadline date** back-to-back without moving the cursor back to the task line. Direct children of a `- todos:` block, heading tasks, footnote tasks (including custom keywords), and bare keyword lines without trailing whitespace (such as `- TODO` or `# TODO`) are supported.
 
 ```txt
 TODO example task
@@ -207,7 +211,7 @@ Opens the task context menu at the current cursor position in the Markdown edito
 
 Opens a date picker dialog for setting the scheduled date of the task at the current cursor position. The date picker provides a calendar interface for selecting dates.
 
-**Availability**: Only appears when the cursor is on a valid task line.
+**Availability**: Appears when the cursor is on a valid task line (standard, heading, table cell, footnote including custom keywords, bare keyword line such as `- TODO` or `# TODO`, or a direct child of a `- todos:` block), on one of its owned metadata lines (`SCHEDULED:`, `DEADLINE:`, `STARTED:`, `CLOSED:`, `DESCRIPTION:`), or inside its closed `:PROPERTIES:` drawer.
 
 **Features**:
 
@@ -227,7 +231,7 @@ SCHEDULED: <2026-01-16>
 
 Opens a date picker dialog for setting the deadline date of the task at the current cursor position. The date picker provides a calendar interface for selecting dates.
 
-**Availability**: Only appears when the cursor is on a valid task line.
+**Availability**: Appears when the cursor is on a valid task line (standard, heading, table cell, footnote including custom keywords, bare keyword line such as `- TODO` or `# TODO`, or a direct child of a `- todos:` block), on one of its owned metadata lines (`SCHEDULED:`, `DEADLINE:`, `STARTED:`, `CLOSED:`, `DESCRIPTION:`), or inside its closed `:PROPERTIES:` drawer.
 
 **Features**:
 
