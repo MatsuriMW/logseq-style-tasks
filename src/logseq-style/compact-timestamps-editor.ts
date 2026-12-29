@@ -74,7 +74,7 @@ interface OwnedTimestampLine {
 }
 
 const TASK_PREFIX_RE =
-  /^([ \t]*(?:>[ \t]*)*)(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[.\][ \t]+)?|(#{1,6}[ \t]+))(.*)$/;
+  /^([ \t]*(?:>[ \t]*)*)(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[.\][ \t]+)?|(#{1,6}[ \t]+))?(.*)$/;
 
 function selectionIntersectsRange(
   state: EditorState,

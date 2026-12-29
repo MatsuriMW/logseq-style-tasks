@@ -232,6 +232,27 @@ describe('compactTimestampsExtension (Live Preview)', () => {
     expect(view.dom.querySelector('code.tsq-compact-ts')).not.toBeNull();
     view.destroy();
   });
+
+  it('folds STARTED/CLOSED on plain and quoted keyword tasks without list or heading markers', () => {
+    const doc = [
+      'DOING Plain task',
+      'STARTED: [2026-12-28 Mon 11:30]',
+      '',
+      '> DONE Quoted plain task',
+      '> CLOSED: [2026-12-28 Mon 12:05]',
+      '',
+      'Regular prose line',
+      'STARTED: [2026-12-28 Mon 09:00]',
+      'Tail',
+    ].join('\n');
+    const view = createEditor(doc, true, doc.length);
+    const chips = Array.from(view.dom.querySelectorAll('code.tsq-compact-ts'));
+    expect(chips.map((el) => el.textContent)).toEqual([
+      '261228-11:30 →',
+      '✓ 261228-12:05',
+    ]);
+    view.destroy();
+  });
 });
 
 describe('applyCompactTimestampsInReader', () => {
