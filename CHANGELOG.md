@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.3.2
+
+- Pressing **Enter** at the end of a task line that has owned metadata below it (or on an earlier metadata line such as `STARTED:` above `CLOSED:`) now skips past the contiguous metadata block and continues at the parent task's list or indentation level, keeping timestamps attached so compact inline timestamps fold immediately.
+- Fixed compact inline timestamps skipping footnote tasks and tasks prefixed with bold inline timestamps (such as `- **10:30** DONE ...`).
+
 ## 1.3.1
 
 - Fixed **Add scheduled date**, **Add deadline date**, **Open scheduled date picker**, and **Open deadline date picker** silently doing nothing on metadata lines, `- todos:` child items, bare keyword lines (such as `- TODO` or `# TODO`), and footnote tasks with custom keywords, so you can now run scheduled and deadline date commands back-to-back without moving the cursor back to the task line.

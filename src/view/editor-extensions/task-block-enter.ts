@@ -2,6 +2,7 @@ import { Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import type { TaskParser } from '../../parser/task-parser';
 import {
+  findTaskMetadataBlockEnd,
   isTaskMetadataLine,
   resolveEditorTaskTarget,
   type EditorLineReader,
@@ -12,11 +13,13 @@ const TASK_LIST_PREFIX_RE =
 
 /**
  * Derive the line prefix to insert when pressing Enter at the end of a task
- * metadata line (`STARTED:`, `CLOSED:`, `SCHEDULED:`, `DEADLINE:`,
- * `DESCRIPTION:`) so the new line continues at the parent task's level instead
- * of inheriting 4+ spaces and triggering a Markdown indented code block.
+ * block (either on a task line with owned metadata or on an owned metadata
+ * line) so the new line continues at the parent task's level instead of
+ * splitting metadata lines or triggering a Markdown indented code block.
  */
-export function computeMetadataEnterPrefix(parentTaskLine: string): string {
+export function computeTaskEnterContinuationPrefix(
+  parentTaskLine: string,
+): string {
   const match = TASK_LIST_PREFIX_RE.exec(parentTaskLine);
   if (!match) return '';
 
@@ -38,14 +41,17 @@ export function computeMetadataEnterPrefix(parentTaskLine: string): string {
 }
 
 /**
- * Intercept Enter at the end of an owned task metadata line and continue at
- * the parent task's list/indentation level. Returns false everywhere else so
- * Obsidian's default Enter behavior remains untouched.
+ * Intercept Enter at the end of a task line that has owned metadata below it,
+ * or at the end of an owned task metadata line (`STARTED:`, `CLOSED:`,
+ * `SCHEDULED:`, `DEADLINE:`, `DESCRIPTION:`), and continue after the
+ * contiguous metadata block at the parent task's list/indentation level.
  */
-export function handleTaskMetadataEnter(
+export function handleTaskBlockEnter(
   view: EditorView,
   getParser: () => TaskParser | null,
 ): boolean {
+  if (view.composing) return false;
+
   const parser = getParser();
   if (!parser) return false;
 
@@ -60,10 +66,6 @@ export function handleTaskMetadataEnter(
     return false;
   }
 
-  if (!isTaskMetadataLine(line.text)) {
-    return false;
-  }
-
   const reader: EditorLineReader = {
     getLine: (index: number) =>
       index >= 0 && index < state.doc.lines
@@ -72,20 +74,37 @@ export function handleTaskMetadataEnter(
     lineCount: () => state.doc.lines,
   };
 
-  const target = resolveEditorTaskTarget(reader, line.number - 1, parser);
-  if (!target || !target.resolvedFromMetadata) {
+  const lineIndex = line.number - 1;
+  const target = resolveEditorTaskTarget(reader, lineIndex, parser);
+  if (!target) {
     return false;
   }
 
-  const nextPrefix = computeMetadataEnterPrefix(target.rawLine);
+  const blockEndLineIndex = findTaskMetadataBlockEnd(reader, target);
+  let insertLineIndex: number;
+
+  if (!target.resolvedFromMetadata) {
+    if (blockEndLineIndex <= target.lineNumber) {
+      return false;
+    }
+    insertLineIndex = blockEndLineIndex;
+  } else {
+    if (!isTaskMetadataLine(line.text)) {
+      return false;
+    }
+    insertLineIndex = Math.max(lineIndex, blockEndLineIndex);
+  }
+
+  const insertPos = state.doc.line(insertLineIndex + 1).to;
+  const nextPrefix = computeTaskEnterContinuationPrefix(target.rawLine);
   view.dispatch({
     changes: {
-      from: cursor,
-      to: cursor,
+      from: insertPos,
+      to: insertPos,
       insert: `\n${nextPrefix}`,
     },
     selection: {
-      anchor: cursor + 1 + nextPrefix.length,
+      anchor: insertPos + 1 + nextPrefix.length,
     },
     scrollIntoView: true,
     userEvent: 'input',
@@ -95,16 +114,16 @@ export function handleTaskMetadataEnter(
 
 /**
  * High-priority CodeMirror Enter keymap that runs before Obsidian's default
- * auto-indent handler solely on owned task metadata lines.
+ * auto-indent handler on task blocks with owned metadata.
  */
-export function taskMetadataEnterExtension(
+export function taskBlockEnterExtension(
   getParser: () => TaskParser | null,
 ): Extension {
   return Prec.high(
     keymap.of([
       {
         key: 'Enter',
-        run: (view) => handleTaskMetadataEnter(view, getParser),
+        run: (view) => handleTaskBlockEnter(view, getParser),
       },
     ]),
   );

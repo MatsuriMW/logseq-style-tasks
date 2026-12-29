@@ -26,7 +26,7 @@
 
 1. 前往 **设置 → Logseq Style Tasks → Task state transitions**，开启 **Track started date**（任务进入 `DOING` / `NOW` 时记录 `STARTED:`）和/或 **Track closed date**（任务完成 `DONE` 时记录 `CLOSED:`）。
 2. 前往 **设置 → Logseq Style Tasks → Logseq style**，开启 **Compact started and closed timestamps**，并在 **Compact timestamp format** 中填写你喜欢的格式（默认 `YYMMDD-HH:mm`，会在任务行尾显示为例如 `` `261228-11:30 → 12:05` ``）。
-3. **生效范围与说明**：仅折叠 `STARTED:` / `CLOSED:`（不折叠 `SCHEDULED:` / `DEADLINE:`）；在 **Live Preview（实时预览）模式** 下且光标离开该任务块时折叠（光标停在任务内会自动展开方便编辑），在阅读视图中同样生效，同时支持列表任务、标题任务与无 `- ` 的纯关键词任务；在任务元数据行（`STARTED:` / `CLOSED:` / `SCHEDULED:` / `DEADLINE:` / `DESCRIPTION:`）行尾按回车会直接回到父任务同级继续编辑，不再继承多余缩进生成 Markdown 代码块。
+3. **生效范围与说明**：仅折叠 `STARTED:` / `CLOSED:`（不折叠 `SCHEDULED:` / `DEADLINE:`）；在 **Live Preview（实时预览）模式** 下且光标离开该任务块时折叠（光标停在任务内会自动展开方便编辑），在阅读视图中同样生效，同时支持列表、标题、脚注、行内加粗时间戳（如 `- **10:30** DONE`）以及无 `- ` 的纯关键词任务；设置状态后直接在该**任务行尾**或元数据行（`STARTED:` / `CLOSED:` / `SCHEDULED:` / `DEADLINE:` / `DESCRIPTION:`）行尾按回车，会自动跳过紧邻的元数据块并回到父任务同级继续输入，既不会生成 Markdown 缩进代码块，也会立即触发紧凑时间戳折叠。
 
 ### 5. 日期快捷键与未来任务面板显示
 
@@ -74,7 +74,7 @@
 
 ## 关于本分支与维护
 
-本分支诞生于从 Logseq 迁移至 Obsidian 的日常日记需求，并已获得 [Stephen Cross 的认可](https://github.com/scross01/obsidian-todoseq/issues/87)。我们会持续跟进上游 TODOseq 的版本更新（`1.3.1` 基于 TODOseq `0.25.0`），通用修复会提交回上游；若上游吸收了某项特性，本分支会相应移除重复实现。
+本分支诞生于从 Logseq 迁移至 Obsidian 的日常日记需求，并已获得 [Stephen Cross 的认可](https://github.com/scross01/obsidian-todoseq/issues/87)。我们会持续跟进上游 TODOseq 的版本更新（`1.3.2` 基于 TODOseq `0.25.0`），通用修复会提交回上游；若上游吸收了某项特性，本分支会相应移除重复实现。
 
 - 本插件新增功能的问题：[在此提交 Issue](https://github.com/MatsuriMW/logseq-style-tasks/issues)
 - 原版 TODOseq 也存在的问题：[请向上游反馈](https://github.com/scross01/obsidian-todoseq/issues)
@@ -120,7 +120,7 @@ Here is how to use the five workflows and settings in the 1.3.x releases:
 
 1. Go to **Settings → Logseq Style Tasks → Task state transitions** and enable **Track started date** (stamps `STARTED:` on entering `DOING` / `NOW`) and/or **Track closed date** (stamps `CLOSED:` on `DONE`).
 2. Go to **Settings → Logseq Style Tasks → Logseq style**, enable **Compact started and closed timestamps**, and set **Compact timestamp format** to any format you like (default `YYMMDD-HH:mm`, shown inline as e.g. `` `261228-11:30 → 12:05` ``).
-3. **Scope & editing:** Folds `STARTED:` / `CLOSED:` only (not `SCHEDULED:` / `DEADLINE:`). Applies in Reading view and in **Live Preview** once your cursor leaves the task block (it expands automatically while you edit inside the block), across bullet, heading, and plain keyword tasks without a list marker. Pressing **Enter** at the end of a task metadata line (`STARTED:`, `CLOSED:`, `SCHEDULED:`, `DEADLINE:`, or `DESCRIPTION:`) continues cleanly at the parent task's level instead of inheriting extra spaces into a Markdown indented code block.
+3. **Scope & editing:** Folds `STARTED:` / `CLOSED:` only (not `SCHEDULED:` / `DEADLINE:`). Applies in Reading view and in **Live Preview** once your cursor leaves the task block (it expands automatically while you edit inside the block), across bullet, heading, footnote, bold inline timestamp (e.g. `- **10:30** DONE`), and plain keyword tasks without a list marker. Pressing **Enter** at the end of a task line with attached metadata or at the end of a metadata line (`STARTED:`, `CLOSED:`, `SCHEDULED:`, `DEADLINE:`, or `DESCRIPTION:`) skips past the contiguous metadata block and continues cleanly at the parent task's level—preventing Markdown indented code blocks and allowing compact timestamps to fold immediately.
 
 #### 5. Date hotkeys & future tasks in the Task List
 
@@ -166,7 +166,7 @@ Disable TODOseq before enabling this plugin so both don't scan the same vault at
 
 ### About this fork & maintenance
 
-Created for daily Logseq-to-Obsidian journaling with [Stephen Cross's blessing](https://github.com/scross01/obsidian-todoseq/issues/87). This fork tracks upstream TODOseq releases (`1.3.1` is based on TODOseq `0.25.0`), sends general fixes upstream, and drops fork features if upstream adopts them.
+Created for daily Logseq-to-Obsidian journaling with [Stephen Cross's blessing](https://github.com/scross01/obsidian-todoseq/issues/87). This fork tracks upstream TODOseq releases (`1.3.2` is based on TODOseq `0.25.0`), sends general fixes upstream, and drops fork features if upstream adopts them.
 
 - Issues with Logseq Style Tasks additions: [report here](https://github.com/MatsuriMW/logseq-style-tasks/issues)
 - Issues that also occur in TODOseq: [report upstream](https://github.com/scross01/obsidian-todoseq/issues)
