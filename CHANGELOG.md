@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 1.3.1
 
 - Fixed **Add scheduled date**, **Add deadline date**, **Open scheduled date picker**, and **Open deadline date picker** silently doing nothing on metadata lines, `- todos:` child items, bare keyword lines (such as `- TODO` or `# TODO`), and footnote tasks with custom keywords, so you can now run scheduled and deadline date commands back-to-back without moving the cursor back to the task line.
 - Fixed notes containing only `- todos:` tasks being skipped during vault scans.
