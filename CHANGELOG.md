@@ -1,5 +1,13 @@
 # Change Log
 
+## Unreleased
+
+- Fixed **Add scheduled date**, **Add deadline date**, **Open scheduled date picker**, and **Open deadline date picker** silently doing nothing on metadata lines, `- todos:` child items, bare keyword lines (such as `- TODO` or `# TODO`), and footnote tasks with custom keywords, so you can now run scheduled and deadline date commands back-to-back without moving the cursor back to the task line.
+- Fixed notes containing only `- todos:` tasks being skipped during vault scans.
+- Fixed Task List row actions occasionally targeting the wrong line after earlier edits shifted tasks in the same note.
+- Fixed compact inline timestamps skipping plain and quoted keyword tasks that do not have a list or heading marker.
+- Pressing **Enter** at the end of a task metadata line (`STARTED:`, `CLOSED:`, `SCHEDULED:`, `DEADLINE:`, or `DESCRIPTION:`) now continues at the parent task's list or indentation level instead of inheriting extra whitespace into a Markdown indented code block.
+
 ## 1.3.0
 
 - Added a live status count strip and collapsible sticky status sections to the Task List panel, so users can see per-status counts at a glance, fold unused groups, or click a status pill to focus on a single status without nested scrollbars.
