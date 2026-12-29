@@ -24,9 +24,15 @@
 
 ### 4. 同行紧凑显示任务起止时间，并自定义格式（如 `` `261228-11:30` ``）
 
-1. 前往 **设置 → Logseq Style Tasks → Task state transitions**，开启 **Track started date** 和/或 **Track closed date**。
+1. 前往 **设置 → Logseq Style Tasks → Task state transitions**，开启 **Track started date**（任务进入 `DOING` / `NOW` 时记录 `STARTED:`）和/或 **Track closed date**（任务完成 `DONE` 时记录 `CLOSED:`）。
 2. 前往 **设置 → Logseq Style Tasks → Logseq style**，开启 **Compact started and closed timestamps**，并在 **Compact timestamp format** 中填写你喜欢的格式（默认 `YYMMDD-HH:mm`，会在任务行尾显示为例如 `` `261228-11:30 → 12:05` ``）。
-3. 底层 Markdown 仍保持标准格式不变；将光标移到任务上，或直接点击时间戳，即可编辑原始日期。
+3. **生效范围与说明**：仅折叠 `STARTED:` / `CLOSED:`（不折叠 `SCHEDULED:` / `DEADLINE:`）；在 **Live Preview（实时预览）模式** 下且光标离开该任务块时折叠（光标停在任务内会自动展开方便编辑），在阅读视图中同样生效，同时支持列表任务、标题任务与无 `- ` 的纯关键词任务；在任务元数据行（`STARTED:` / `CLOSED:` / `SCHEDULED:` / `DEADLINE:` / `DESCRIPTION:`）行尾按回车会直接回到父任务同级继续编辑，不再继承多余缩进生成 Markdown 代码块。
+
+### 5. 日期快捷键与未来任务面板显示
+
+- **弹出日历选指定日期**：前往 **设置 → 快捷键**，为 **`Logseq Style Tasks: Open scheduled date picker`** / **`Open deadline date picker`** 绑定快捷键，适合给任务指定如未来某天开始或截止。
+- **快捷插入当天日期**：**`Add scheduled date`** / **`Add deadline date`** 会直接在任务下方插入当天日期并选中（支持在日期/元数据行连按两个快捷键、`- todos:` 子项、裸关键词行与脚注任务）。
+- **未来日期任务在右侧任务面板的显示**：未来开始（如 scheduled 在几天后）的任务仍归属在各自的 **`TODO` / `LATER`** 等状态分组里，卡片上会显示日期标签。若希望到点再显示，可点击右侧面板右上角齿轮 → **Future tasks**，切换 **`Show`** / **`Show upcoming`** / **`Sort to end`** / **`Hide`**（选 **`Hide`** 时在开始日前隐藏、当天自动出现），也可直接使用内置 **`Today`** 筛选视图。
 
 ## 简介
 
@@ -112,9 +118,15 @@ Here is how to use the four new workflows in this release:
 
 #### 4. Show compact start & end times inline (e.g. `` `261228-11:30` ``)
 
-1. Go to **Settings → Logseq Style Tasks → Task state transitions** and enable **Track started date** and/or **Track closed date**.
+1. Go to **Settings → Logseq Style Tasks → Task state transitions** and enable **Track started date** (stamps `STARTED:` on entering `DOING` / `NOW`) and/or **Track closed date** (stamps `CLOSED:` on `DONE`).
 2. Go to **Settings → Logseq Style Tasks → Logseq style**, enable **Compact started and closed timestamps**, and set **Compact timestamp format** to any format you like (default `YYMMDD-HH:mm`, shown inline as e.g. `` `261228-11:30 → 12:05` ``).
-3. Your Markdown files stay standard; move your cursor onto a task or click the timestamp to edit the underlying dates.
+3. **Scope & editing:** Folds `STARTED:` / `CLOSED:` only (not `SCHEDULED:` / `DEADLINE:`). Applies in Reading view and in **Live Preview** once your cursor leaves the task block (it expands automatically while you edit inside the block), across bullet, heading, and plain keyword tasks without a list marker. Pressing **Enter** at the end of a task metadata line (`STARTED:`, `CLOSED:`, `SCHEDULED:`, `DEADLINE:`, or `DESCRIPTION:`) continues cleanly at the parent task's level instead of inheriting extra spaces into a Markdown indented code block.
+
+#### 5. Date hotkeys & future tasks in the Task List
+
+- **Pick a specific date:** In **Settings → Hotkeys**, bind **`Logseq Style Tasks: Open scheduled date picker`** / **`Open deadline date picker`** to open the calendar picker for future dates.
+- **Insert today's date quickly:** **`Add scheduled date`** / **`Add deadline date`** insert today's date line and select the date text (works back-to-back from metadata lines, inside `- todos:` blocks, on bare keyword lines, and on footnote tasks).
+- **Where future tasks appear:** A task scheduled for a future date stays under its status section (such as **`TODO`** or **`LATER`**) with a date badge. Click the Task List gear icon → **Future tasks** to switch between **`Show`**, **`Show upcoming`**, **`Sort to end`**, and **`Hide`** (when set to **`Hide`**, future tasks stay hidden until their date arrives), or use the built-in **`Today`** saved search.
 
 ### Overview
 

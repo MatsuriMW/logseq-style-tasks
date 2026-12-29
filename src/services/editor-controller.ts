@@ -16,20 +16,20 @@ import {
   isTaskOnTodayDailyNote,
 } from '../utils/daily-note-utils';
 import {
-  findDateLine,
   findDescriptionLineInSource,
   parseDescriptionLineInfo,
   getTaskIndent,
-  getOwnedDateLineType,
   getDateLineIndent,
   parseTableCells,
   isTableRow,
 } from '../utils/task-line-utils';
 import { splitTrailingBlockAnchor } from '../utils/block-anchor';
+import { relocateBlockAnchorInEditor } from '../utils/task-block-anchor';
 import {
-  findTaskBlockAnchor,
-  relocateBlockAnchorInEditor,
-} from '../utils/task-block-anchor';
+  resolveTaskLineFromCursor as resolveCursorTaskLine,
+  type ResolvedEditorTaskTarget,
+} from '../utils/editor-task-target';
+import { EditorDateCommands } from './editor-date-commands';
 import { TaskContextMenu } from '../view/components/task-context-menu';
 import { showReferenceRepairNotice } from '../view/components/reference-repair-notice';
 import {
@@ -47,10 +47,22 @@ import { addKeyword, canAddKeyword } from '../logseq-style/plain-item';
  * It bridges the gap between the Editor UI and the Service Layer
  */
 export class EditorController {
+  private readonly dateCommands: EditorDateCommands;
+
   constructor(
     private plugin: TodoTracker,
     private keywordManager: KeywordManager,
-  ) {}
+  ) {
+    this.dateCommands = new EditorDateCommands({
+      getParser: () => this.plugin.getVaultScanner()?.getParser() ?? null,
+      getKeywordManager: () =>
+        this.plugin.getVaultScanner()?.getKeywordManager?.() ??
+        this.keywordManager,
+      getTaskWriter: () => this.plugin.taskEditor,
+      parseTaskFromLine: (line, lineNumber, filePath) =>
+        this.parseTaskFromLine(line, lineNumber, filePath),
+    });
+  }
 
   /** Report a typed failure from a table-cell editor action once. */
   private reportTableUpdateFailure(
@@ -132,44 +144,18 @@ export class EditorController {
 
   /**
    * Resolve the task line number from a cursor position.
-   * If the cursor is on a date line (SCHEDULED, DEADLINE, CLOSED), walk upward
-   * to find the parent task line. Otherwise, return the original line number.
+   * If the cursor is on owned task metadata or inside a properties drawer,
+   * walk upward to find the parent task line. Otherwise, return the original line number.
    */
   private resolveTaskLineFromCursor(
     editor: Editor,
     lineNumber: number,
   ): number {
-    const line = editor.getLine(lineNumber);
-    const parser = this.plugin.getVaultScanner()?.getParser();
-
-    // Already a task line
-    if (parser?.testRegex.test(line)) return lineNumber;
-
-    // Check if it's a date line
-    const trimmed = line.trimStart();
-    const isDateLine =
-      /^(SCHEDULED|DEADLINE|CLOSED):/.test(trimmed) ||
-      /^(>\s*)+(SCHEDULED|DEADLINE|CLOSED):/.test(trimmed);
-
-    if (!isDateLine) return lineNumber;
-
-    // Walk upward to find parent task, then confirm this date line is owned by
-    // that task. A date quoted deeper than the task is body text, not one of
-    // its date lines.
-    for (let i = lineNumber - 1; i >= 0; i--) {
-      const prev = editor.getLine(i);
-      if (parser?.testRegex.test(prev)) {
-        const taskIndent =
-          prev.match(/^[ \t]*(?:>[ \t]*)+/)?.[0] ??
-          prev.match(/^[ \t]*/)?.[0] ??
-          '';
-        return getOwnedDateLineType(line, taskIndent) !== null ? i : lineNumber;
-      }
-      // Stop at empty line
-      if (prev.trim() === '') break;
-    }
-
-    return lineNumber;
+    return resolveCursorTaskLine(
+      editor,
+      lineNumber,
+      this.plugin.getVaultScanner()?.getParser(),
+    );
   }
 
   /**
@@ -1067,269 +1053,58 @@ export class EditorController {
     view: MarkdownView,
     dateType: 'SCHEDULED' | 'DEADLINE',
   ): boolean {
-    const vaultScanner = this.plugin.getVaultScanner();
-
-    if (!vaultScanner) {
-      return false;
-    }
-
-    // Get the line from the editor
-    const line = editor.getLine(lineNumber);
-
-    // Check if this line contains a valid task using VaultScanner's parser
-    const parser = vaultScanner.getParser();
-    if (!parser?.testRegex.test(line)) {
-      return false;
-    }
-
-    if (checking) {
-      return true;
-    }
-
-    // Check if the date already exists in the following lines
-    const existingDateLine = this.findExistingDateLine(
-      editor,
+    return this.dateCommands.handleAddDateAtLine(
+      checking,
       lineNumber,
+      editor,
       dateType,
+      {
+        findExistingDateLine: (ed, taskLine, dt, target) =>
+          this.findExistingDateLine(ed, taskLine, dt, target),
+        insertDateLine: (ed, taskLine, dt, target) =>
+          this.insertDateLine(ed, taskLine, dt, target),
+        moveCursorToDateLine: (ed, dl) => this.moveCursorToDateLine(ed, dl),
+      },
     );
-
-    if (existingDateLine !== null) {
-      // Date already exists, move cursor to it and select the date content
-      this.moveCursorToDateLine(editor, existingDateLine);
-      return true;
-    }
-
-    // Insert the new date line
-    this.insertDateLine(editor, lineNumber, dateType);
-    return true;
   }
 
-  /**
-   * Find an existing date line of the specified type after the task line
-   * @param editor - The editor instance
-   * @param taskLineNumber - The task line number
-   * @param dateType - The type of date to find ('SCHEDULED' or 'DEADLINE')
-   * @returns The line number of the existing date line, or null if not found
-   */
   private findExistingDateLine(
     editor: Editor,
     taskLineNumber: number,
     dateType: 'SCHEDULED' | 'DEADLINE',
+    resolvedTarget?: ResolvedEditorTaskTarget,
   ): number | null {
-    const totalLines = editor.lineCount();
-    const taskLine = editor.getLine(taskLineNumber);
-
-    // Parse the task to get its state and raw text for indent calculation
-    const vaultScanner = this.plugin.getVaultScanner();
-    const parser = vaultScanner?.getParser();
-    const task = parser?.parseLine(taskLine, taskLineNumber, '') ?? null;
-    const taskIndent = task
-      ? getTaskIndent(task)
-      : (taskLine.match(/^(\s*)/)?.[1] ?? '');
-
-    // Build lines array from editor.getLine()
-    const lines: string[] = [];
-    for (let i = 0; i < totalLines; i++) {
-      lines.push(editor.getLine(i));
-    }
-
-    const dateLineIndex = findDateLine(
-      lines,
-      taskLineNumber + 1,
+    return this.dateCommands.findExistingDateLine(
+      editor,
+      taskLineNumber,
       dateType,
-      taskIndent,
-      this.keywordManager,
-    );
-
-    return dateLineIndex >= 0 ? dateLineIndex : null;
-  }
-
-  /** Read the live editor buffer as lines. */
-  private editorLines(editor: Editor): string[] {
-    return Array.from({ length: editor.lineCount() }, (_, i) =>
-      editor.getLine(i),
+      resolvedTarget,
     );
   }
 
-  private blockAnchorOfEditor(editor: Editor, task: Task): string | null {
-    if (
-      task.isTableTask ||
-      task.sourceFormat === 'org' ||
-      task.sourceFormat === 'code-comment'
-    ) {
-      return null;
-    }
-    return (
-      findTaskBlockAnchor(
-        this.editorLines(editor),
-        task.line,
-        getTaskIndent(task),
-      )?.anchor ?? null
-    );
-  }
-
-  /**
-   * Insert a new date line at the appropriate position
-   * @param editor - The editor instance
-   * @param taskLineNumber - The task line number
-   * @param dateType - The type of date to insert ('SCHEDULED' or 'DEADLINE')
-   */
   private insertDateLine(
     editor: Editor,
     taskLineNumber: number,
     dateType: 'SCHEDULED' | 'DEADLINE',
+    resolvedTarget?: ResolvedEditorTaskTarget,
   ): void {
-    const currentDate = this.getCurrentDateString();
-
-    // Start by inserting immediately after the task line
-    let insertLine = taskLineNumber + 1;
-
-    const totalLines = editor.lineCount();
-    const taskLine = editor.getLine(taskLineNumber);
-
-    // Parse the task to get its state and raw text for indent calculation
-    const vaultScanner = this.plugin.getVaultScanner();
-    const parser = vaultScanner?.getParser();
-    const task = parser?.parseLine(taskLine, taskLineNumber, '') ?? null;
-    const taskIndent = task
-      ? getTaskIndent(task)
-      : (taskLine.match(/^(\s*)/)?.[1] ?? '');
-    const dateLineIndent = task ? getDateLineIndent(task) : taskIndent;
-    const taskLineAnchor = task ? this.blockAnchorOfEditor(editor, task) : null;
-
-    const writer = this.plugin.taskEditor;
-    if (task && writer?.insertDateLineFromEditor) {
-      const result = writer.insertDateLineFromEditor(
-        editor,
-        task,
-        dateType,
-        `<${currentDate}>`,
-      );
-      this.moveCursorToDateLine(editor, result.line);
-      return;
-    }
-
-    // Create the date line with the correct indent (2 spaces more than task indent)
-    const dateLine = `${dateLineIndent}${dateType}: <${currentDate}>`;
-
-    // Build lines array from editor.getLine()
-    const lines: string[] = [];
-    for (let i = 0; i < totalLines; i++) {
-      lines.push(editor.getLine(i));
-    }
-
-    // Check if there are existing date lines to determine insertion order
-    const scheduledLineIndex = findDateLine(
-      lines,
-      taskLineNumber + 1,
-      'SCHEDULED',
-      taskIndent,
-      this.keywordManager,
+    this.dateCommands.insertDateLine(
+      editor,
+      taskLineNumber,
+      dateType,
+      resolvedTarget,
     );
-
-    // Determine the correct insertion position
-    if (dateType === 'SCHEDULED') {
-      // Insert scheduled date immediately after task line (before any existing dates)
-      insertLine = taskLineNumber + 1;
-    } else if (dateType === 'DEADLINE') {
-      if (scheduledLineIndex >= 0) {
-        // Insert deadline after scheduled date
-        insertLine = scheduledLineIndex + 1;
-      } else {
-        // Insert deadline immediately after task line
-        insertLine = taskLineNumber + 1;
-      }
-    }
-
-    // Determine if we're inserting between existing date lines
-    const lineBeforeInsert = editor.getLine(insertLine - 1);
-    const isInsertingBetweenDateLines =
-      lineBeforeInsert.trim().startsWith('SCHEDULED:') ||
-      lineBeforeInsert.trim().startsWith('DEADLINE:');
-
-    // Check if there's a date line after the insertion point
-    const lineAfterInsert = editor.getLine(insertLine);
-    const isInsertingBeforeDateLine =
-      lineAfterInsert.trim().startsWith('SCHEDULED:') ||
-      lineAfterInsert.trim().startsWith('DEADLINE:');
-
-    // Check if the line before insert already ends with a newline
-    const lineBeforeInsertEndsWithNewline = editor
-      .getLine(insertLine - 1)
-      .endsWith('\n');
-
-    // Insert the date line with appropriate newlines
-    if (isInsertingBetweenDateLines) {
-      // Insert newline + date line (no extra newline after when between dates)
-      // Only add newline before if the previous line doesn't already end with one
-      const newlineBefore = lineBeforeInsertEndsWithNewline ? '' : '\n';
-      editor.replaceRange(
-        newlineBefore + dateLine,
-        { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
-        { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
-      );
-    } else if (isInsertingBeforeDateLine) {
-      // Inserting before an existing date line (e.g., adding scheduled before deadline)
-      // Add newline before but no newline after (since there's already a date line after)
-      const newlineBefore = lineBeforeInsertEndsWithNewline ? '' : '\n';
-      editor.replaceRange(
-        newlineBefore + dateLine,
-        { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
-        { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
-      );
-    } else {
-      // Insert with newline before (no newline after - existing content follows naturally)
-      editor.replaceRange(
-        '\n' + dateLine,
-        { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
-        { line: insertLine - 1, ch: editor.getLine(insertLine - 1).length },
-      );
-    }
-
-    if (task) {
-      relocateBlockAnchorInEditor(
-        editor,
-        task.line,
-        getTaskIndent(task),
-        taskLineAnchor,
-      );
-    }
-    this.moveCursorToDateLine(editor, insertLine);
   }
 
-  /**
-   * Move cursor to the date line and select the date content
-   * @param editor - The editor instance
-   * @param dateLineNumber - The date line number
-   */
   private moveCursorToDateLine(editor: Editor, dateLineNumber: number): void {
-    const dateLine = editor.getLine(dateLineNumber);
-
-    // Find the date content within the line (between < and >)
-    const dateMatch = dateLine.match(/<([^>]+)>/);
-
-    if (dateMatch && dateMatch.index !== undefined) {
-      const dateStart = dateMatch.index + 1; // Position after <
-      const dateEnd = dateStart + dateMatch[1].length; // Position before >
-
-      // Set cursor position and selection
-      editor.setCursor({ line: dateLineNumber, ch: dateStart });
-      editor.setSelection(
-        { line: dateLineNumber, ch: dateStart },
-        { line: dateLineNumber, ch: dateEnd },
-      );
-    }
+    this.dateCommands.moveCursorToDateLine(editor, dateLineNumber);
   }
 
   /**
    * Get current date as YYYY-MM-DD string
    */
   private getCurrentDateString(): string {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return this.dateCommands.getCurrentDateString();
   }
 
   /**
@@ -1984,143 +1759,31 @@ export class EditorController {
     view: MarkdownView,
     mode: DatePickerMode,
   ): boolean {
-    const vaultScanner = this.plugin.getVaultScanner();
-
-    if (!vaultScanner) {
+    const resolved = this.dateCommands.resolveDatePickerTarget(editor, view);
+    if (!resolved) {
       return false;
-    }
-
-    const cursor = editor.getCursor();
-    const line = editor.getLine(cursor.line);
-
-    // Check if this line contains a valid task using VaultScanner's parser
-    const parser = vaultScanner.getParser();
-
-    // Table cell task detection for date pickers
-    if (isTableRow(line) && parser && !parser.testRegex.test(line)) {
-      const cells = parseTableCells(line);
-
-      for (let i = 0; i < cells.length; i++) {
-        const { content, start, end } = cells[i];
-        if (!content) continue;
-        if (cursor.ch >= start && cursor.ch < end) {
-          const task = parser.parseTableTaskFromCell(
-            content,
-            cursor.line,
-            view.file?.path ?? '',
-            i,
-          );
-          if (task) {
-            if (checking) return true;
-            const cmEditor = (view.editor as { cm?: EditorView })?.cm;
-            if (!cmEditor) return false;
-            const pos2 = editor.posToOffset({ line: cursor.line, ch: 0 });
-            const coords = cmEditor.coordsAtPos(pos2);
-            if (!coords) return false;
-            const initialDate =
-              mode === 'scheduled' ? task.scheduledDate : task.deadlineDate;
-            const initialRepeat =
-              mode === 'scheduled'
-                ? task.scheduledDateRepeat
-                : task.deadlineDateRepeat;
-            const initialWarning =
-              mode === 'scheduled'
-                ? task.scheduledWarningPeriod
-                : task.deadlineWarningPeriod;
-            const datePicker = new DatePicker(
-              {
-                onDateSelected: (
-                  date: Date | null,
-                  repeat: DateRepeatInfo | null,
-                  selectedMode: DatePickerMode,
-                  warningPeriod?: WarningPeriodInfo | null,
-                ) => {
-                  const taskUpdateCoordinator =
-                    this.plugin.taskUpdateCoordinator;
-                  if (taskUpdateCoordinator) {
-                    const updateType =
-                      selectedMode === 'scheduled'
-                        ? 'scheduled-date'
-                        : 'deadline-date';
-                    taskUpdateCoordinator
-                      .updateTask({
-                        task,
-                        type: updateType,
-                        source: 'editor',
-                        newDate: date,
-                        newRepeat: repeat,
-                        newWarningPeriod: warningPeriod,
-                      })
-                      .then((outcome) =>
-                        this.reportTableUpdateFailure(
-                          outcome,
-                          'Failed to update task date',
-                        ),
-                      )
-                      .catch((error) => {
-                        new Notice('Failed to update task date');
-                        console.error('Error updating task date:', error);
-                      });
-                  }
-                },
-              },
-              { weekStartsOn: this.plugin.settings.weekStartsOn },
-            );
-            datePicker
-              .show(
-                { x: coords.left, y: coords.top + 20 },
-                mode,
-                initialDate ?? undefined,
-                initialRepeat ?? undefined,
-                initialWarning ?? undefined,
-              )
-              .catch((error) => {
-                console.error('Error showing date picker:', error);
-              });
-            return true;
-          }
-          break;
-        }
-      }
-    }
-
-    if (!parser?.testRegex.test(line)) {
-      // Try footnote regex specifically
-      const footnoteRegex =
-        /\[\^\d+\]:\s+(TODO|DOING|LATER|DONE|CANCELED|CANCELLED|WAIT|WAITING|NOW|IN-PROGRESS)\s+/;
-      const footnoteResult = footnoteRegex.test(line);
-      if (!footnoteResult) {
-        return false;
-      }
     }
 
     if (checking) {
       return true;
     }
 
-    const filePath = view.file?.path || '';
-
-    // Parse the task from the line
-    const task = this.parseTaskFromLine(line, cursor.line, filePath);
-
-    if (!task) {
-      return false;
-    }
-
-    // Get cursor position in screen coordinates using CodeMirror editor
     const cmEditor = (view.editor as { cm?: EditorView })?.cm;
     if (!cmEditor) {
       return false;
     }
 
-    const pos = editor.posToOffset({ line: cursor.line, ch: 0 });
+    const cursor = editor.getCursor();
+    const anchorLine =
+      resolved.kind === 'line' ? resolved.target.lineNumber : cursor.line;
+    const pos = editor.posToOffset({ line: anchorLine, ch: 0 });
     const coords = cmEditor.coordsAtPos(pos);
 
     if (!coords) {
       return false;
     }
 
-    // Get initial date based on mode
+    const { task } = resolved;
     const initialDate =
       mode === 'scheduled' ? task.scheduledDate : task.deadlineDate;
     const initialRepeat =
@@ -2130,7 +1793,6 @@ export class EditorController {
         ? task.scheduledWarningPeriod
         : task.deadlineWarningPeriod;
 
-    // Create date picker with callbacks
     const datePicker = new DatePicker(
       {
         onDateSelected: (
@@ -2139,6 +1801,19 @@ export class EditorController {
           selectedMode: DatePickerMode,
           warningPeriod?: WarningPeriodInfo | null,
         ) => {
+          if (
+            resolved.kind === 'line' &&
+            resolved.target.needsTrailingSpace &&
+            editor.getLine(resolved.target.lineNumber) ===
+              resolved.target.rawLine
+          ) {
+            const endPos = {
+              line: resolved.target.lineNumber,
+              ch: resolved.target.rawLine.length,
+            };
+            editor.replaceRange(' ', endPos, endPos);
+          }
+
           const taskUpdateCoordinator = this.plugin.taskUpdateCoordinator;
           if (taskUpdateCoordinator) {
             const updateType =
@@ -2152,6 +1827,14 @@ export class EditorController {
                 newRepeat: repeat,
                 newWarningPeriod: warningPeriod,
               })
+              .then((outcome) => {
+                if (resolved.kind === 'table') {
+                  this.reportTableUpdateFailure(
+                    outcome,
+                    'Failed to update task date',
+                  );
+                }
+              })
               .catch((error) => {
                 new Notice('Failed to update task date');
                 console.error('Error updating task date:', error);
@@ -2164,14 +1847,13 @@ export class EditorController {
       },
     );
 
-    // Show date picker at cursor position
     datePicker
       .show(
         { x: coords.left, y: coords.top + 20 },
         mode,
-        initialDate,
-        initialRepeat,
-        initialWarning,
+        initialDate ?? undefined,
+        initialRepeat ?? undefined,
+        initialWarning ?? undefined,
       )
       .catch((error) => {
         new Notice('Failed to show date picker');

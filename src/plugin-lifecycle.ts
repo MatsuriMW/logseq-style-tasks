@@ -42,6 +42,7 @@ import {
   smartDatePlugin,
   smartDateHighlightPlugin,
 } from './view/editor-extensions/smart-date-extension';
+import { taskMetadataEnterExtension } from './view/editor-extensions/task-metadata-enter';
 import { LogseqStyle } from './logseq-style';
 import { DisposalRegistry } from './utils/disposal-registry';
 import {
@@ -294,6 +295,9 @@ export class PluginLifecycleManager {
       smartDatePlugin(this.plugin.smartDateProcessor, this.plugin.settings),
       smartDateHighlightPlugin(
         this.plugin.settings,
+        () => this.plugin.vaultScanner?.getParser() ?? null,
+      ),
+      taskMetadataEnterExtension(
         () => this.plugin.vaultScanner?.getParser() ?? null,
       ),
     ]);

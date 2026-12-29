@@ -1,4 +1,5 @@
 import { Page } from 'playwright';
+import { PLUGIN_ID } from './harness';
 
 export async function waitForTaskListVisible(page: Page): Promise<void> {
   await page.waitForSelector('.todoseq-task-list', { timeout: 15_000 });
@@ -10,11 +11,16 @@ export async function getTaskCount(page: Page): Promise<number> {
 
 /**
  * Run an Obsidian command by ID via the app API.
+ * Maps the upstream `todoseq:` prefix to the manifest's `PLUGIN_ID:` so
+ * existing integration tests work unchanged in forks.
  */
 export async function runCommandById(
   page: Page,
   commandId: string,
 ): Promise<void> {
+  const resolvedId = commandId.startsWith('todoseq:')
+    ? `${PLUGIN_ID}:${commandId.slice('todoseq:'.length)}`
+    : commandId;
   const result = await page.evaluate(async (id) => {
     const app = (window as any).app;
     if (!app?.commands?.executeCommandById)
@@ -25,10 +31,10 @@ export async function runCommandById(
     } catch (e: any) {
       return { ok: false, error: e?.message ?? String(e) };
     }
-  }, commandId);
+  }, resolvedId);
   if (!result.ok) {
     throw new Error(
-      `Failed to execute command "${commandId}": ${result.error}`,
+      `Failed to execute command "${resolvedId}": ${result.error}`,
     );
   }
 }
