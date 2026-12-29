@@ -1635,6 +1635,58 @@ describe('TaskItemRenderer', () => {
     });
   });
 
+  describe('cached element task binding', () => {
+    it('dispatches fresh task after updateTaskElementContent even across renderer instances', () => {
+      const initialTask = createBaseTask({
+        path: 'inbox.md',
+        line: 3,
+        text: 'Review PR #123',
+        rawText: '- [ ] TODO Review PR #123',
+      });
+      const li = renderer.buildTaskListItem(initialTask);
+      activeDocument.body.appendChild(li);
+
+      // Simulate TaskStateManager.adjustLineIndices mutating the old Task in place.
+      initialTask.line = 4;
+
+      const freshTask = createBaseTask({
+        path: 'inbox.md',
+        line: 3,
+        text: 'Review PR #123',
+        rawText: '- [ ] TODO Review PR #123',
+        scheduledDate: new Date(2026, 11, 29),
+      });
+
+      // Simulate TaskListView.updateSettings() replacing the renderer instance
+      // while TaskElementCache keeps the previously built <li>.
+      const nextRenderer = new TaskItemRenderer(
+        () => keywordManager,
+        () => stateManager,
+        () => mockMenuBuilder,
+        mockOnStateChange,
+        mockOnLocationOpen,
+        mockOnContextMenu,
+        () => ({
+          findTaskByPathAndLine: mockFindTaskByPathAndLine,
+        }),
+      );
+      nextRenderer.updateTaskElementContent(freshTask, li);
+
+      expect(li.getAttribute('data-path')).toBe('inbox.md');
+      expect(li.getAttribute('data-line')).toBe('3');
+
+      li.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      expect(mockOnContextMenu).toHaveBeenCalledWith(
+        freshTask,
+        expect.any(MouseEvent),
+        li.ownerDocument,
+      );
+
+      li.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(mockOnLocationOpen).toHaveBeenCalledWith(freshTask);
+    });
+  });
+
   // Facade regression: the shared extraction must not narrow the internal seam
   // that task-list-view.ts and this suite call directly. See plan 165.
   describe('renderTaskTextWithLinks facade', () => {

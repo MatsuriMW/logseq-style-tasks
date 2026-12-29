@@ -27,7 +27,18 @@ export const USER_DATA_DIR = path.join(FIXTURES_DIR, 'obsidian-user-data');
 /** Where built plugin artifacts live (produced by `npm run build`). */
 const PLUGIN_BUILD_DIR = REPO_ROOT;
 
-const PLUGIN_ID = 'todoseq';
+const MANIFEST_PATH = path.join(REPO_ROOT, 'manifest.json');
+
+/** Plugin ID read directly from manifest.json so forks never drift from the build. */
+export const PLUGIN_ID: string = (() => {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
+    id?: string;
+  };
+  if (!manifest.id) {
+    throw new Error(`manifest.json has no id: ${MANIFEST_PATH}`);
+  }
+  return manifest.id;
+})();
 
 /** Baseline plugin settings committed to the repo for deterministic test starts. */
 const BASELINE_SETTINGS_PATH = path.join(
@@ -229,8 +240,6 @@ const STANDARD_OBSIDIAN_DATA_DIR = path.join(
   'Application Support',
   'obsidian',
 );
-
-const MANIFEST_PATH = path.join(REPO_ROOT, 'manifest.json');
 
 function readMinAppVersion(): string {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {

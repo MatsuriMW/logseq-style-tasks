@@ -1,6 +1,6 @@
 import { Page } from 'playwright';
 import { closeAllModals } from './assertions';
-import { restoreBaselinePluginSettings } from './harness';
+import { PLUGIN_ID, restoreBaselinePluginSettings } from './harness';
 import { baselineVaultMarkdown, TEST_VAULT_DIR } from './vault-setup';
 
 /** Baseline leaf file: the note every reset re-anchors on. */
@@ -43,16 +43,17 @@ export async function resetVaultState(page: Page): Promise<void> {
   restoreBaselinePluginSettings();
 
   // Force the running plugin to re-read the restored settings and registrations.
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    const plugin = app?.plugins?.plugins?.todoseq;
+    const plugin = app?.plugins?.plugins?.[pluginId];
     if (!plugin) return;
     await plugin.loadSettings?.();
     await plugin.recreateParser?.();
+    plugin.vaultScanner?.skipIncrementalChanges?.clear?.();
     plugin.smartDateProcessor?.setEnabled?.(
       Boolean(plugin.settings.enableSmartDateRecognition),
     );
-  });
+  }, PLUGIN_ID);
 
   const expectedTaskIdentities = await computeBaselineTaskIdentities(
     page,
@@ -223,21 +224,21 @@ async function resetTaskListUiState(page: Page): Promise<void> {
  * pass; wait for it to finish rather than assuming the first call completed.
  */
 async function runRescan(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    const plugin = app?.plugins?.plugins?.todoseq;
+    const plugin = app?.plugins?.plugins?.[pluginId];
     if (plugin?.vaultScanner?.scanVault) {
       await plugin.vaultScanner.scanVault();
     }
-  });
+  }, PLUGIN_ID);
 
   await page.waitForFunction(
-    () => {
+    (pluginId) => {
       const app = (window as any).app;
-      const scanner = app?.plugins?.plugins?.todoseq?.vaultScanner;
+      const scanner = app?.plugins?.plugins?.[pluginId]?.vaultScanner;
       return !scanner?.isScanning?.();
     },
-    undefined,
+    PLUGIN_ID,
     { timeout: 15_000 },
   );
 }
@@ -251,21 +252,25 @@ async function computeBaselineTaskIdentities(
   page: Page,
   baseline: Record<string, string>,
 ): Promise<string[]> {
-  return page.evaluate((files) => {
-    const app = (window as any).app;
-    const parser = app?.plugins?.plugins?.todoseq?.vaultScanner?.getParser?.();
-    if (!parser) throw new Error('Markdown task parser is not registered');
-    return Object.entries(files)
-      .flatMap(([path, content]) =>
-        parser
-          .parseFile(content, path)
-          .map(
-            (task: { path: string; line: number }) =>
-              `${task.path}:${task.line}`,
-          ),
-      )
-      .sort();
-  }, baseline);
+  return page.evaluate(
+    ({ files, pluginId }) => {
+      const app = (window as any).app;
+      const parser =
+        app?.plugins?.plugins?.[pluginId]?.vaultScanner?.getParser?.();
+      if (!parser) throw new Error('Markdown task parser is not registered');
+      return Object.entries(files)
+        .flatMap(([path, content]) =>
+          parser
+            .parseFile(content, path)
+            .map(
+              (task: { path: string; line: number }) =>
+                `${task.path}:${task.line}`,
+            ),
+        )
+        .sort();
+    },
+    { files: baseline, pluginId: PLUGIN_ID },
+  );
 }
 
 /**
@@ -279,9 +284,9 @@ async function waitForBaselineTasks(
 ): Promise<void> {
   try {
     await page.waitForFunction(
-      (identities) => {
+      ({ identities, pluginId }) => {
         const app = (window as any).app;
-        const plugin = app?.plugins?.plugins?.todoseq;
+        const plugin = app?.plugins?.plugins?.[pluginId];
         if (
           !plugin?.taskStateManager?.getTasks ||
           plugin.vaultScanner?.isScanning?.()
@@ -301,13 +306,13 @@ async function waitForBaselineTasks(
           observed.every((identity, index) => identity === identities[index])
         );
       },
-      expected,
+      { identities: expected, pluginId: PLUGIN_ID },
       { timeout: 15_000 },
     );
   } catch (error) {
-    const observed = await page.evaluate(() => {
+    const observed = await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app?.plugins?.plugins?.todoseq;
+      const plugin = app?.plugins?.plugins?.[pluginId];
       const tasks = (plugin?.taskStateManager?.getTasks?.() ?? []) as Array<{
         path: string;
         line: number;
@@ -320,7 +325,7 @@ async function waitForBaselineTasks(
         taskIdentities: tasks.map((task) => `${task.path}:${task.line}`).sort(),
         scanning: Boolean(plugin?.vaultScanner?.isScanning?.()),
       };
-    });
+    }, PLUGIN_ID);
     throw new Error(
       `Reset did not converge on ${expected.length} baseline task identities; expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)} (${String(error)})`,
     );

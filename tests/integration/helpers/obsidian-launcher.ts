@@ -7,6 +7,7 @@ import {
   TEST_VAULT_DIR,
   CDP_PORT,
   OBSIDIAN_PATH,
+  PLUGIN_ID,
   REPO_ROOT,
 } from './harness';
 import { connectOverCDP, startCoverageOnPage } from './session';
@@ -340,7 +341,7 @@ export async function launchObsidian(): Promise<{
 
   // Wait for the plugin to finish loading (pre-enabled in community-plugins.json,
   // loaded after trust is accepted).
-  await waitForPlugin(page, 'todoseq');
+  await waitForPlugin(page, PLUGIN_ID);
 
   // Start V8 coverage collection so globalTeardown can take the snapshot.
   await startCoverageOnPage(page);

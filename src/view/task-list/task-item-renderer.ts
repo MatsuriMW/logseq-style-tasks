@@ -55,6 +55,17 @@ export type TaskContextMenuCallback = (
 ) => void | Promise<void>;
 
 /**
+ * Shared across `TaskItemRenderer` instances because `TaskListView.updateSettings()`
+ * replaces the renderer while `TaskListRenderer` keeps cached `<li>` rows.
+ */
+const elementTasks = new WeakMap<HTMLLIElement, Task>();
+
+function resolveCurrentTask(el: HTMLElement | null, fallback: Task): Task {
+  const row = el?.closest('li.todoseq-task-item') as HTMLLIElement | null;
+  return (row ? elementTasks.get(row) : undefined) ?? fallback;
+}
+
+/**
  * TaskItemRenderer - Handles rendering individual task items for the Task List View.
  * This class encapsulates all DOM building logic for tasks, including:
  * - Checkbox building
@@ -132,7 +143,8 @@ export class TaskItemRenderer {
       container,
       task,
       this.getCheckboxPresentation(task),
-      (checkbox) => this.handleCheckboxToggle(checkbox, task),
+      (checkbox) =>
+        this.handleCheckboxToggle(checkbox, resolveCurrentTask(checkbox, task)),
       'todoseq-task-checkbox',
     );
   }
@@ -186,11 +198,14 @@ export class TaskItemRenderer {
    * Attach event handlers to a keyword span for click, keyboard, contextmenu, and touch events.
    */
   attachKeywordHandlers(todoSpan: HTMLSpanElement, task: Task): void {
+    const currentTask = () => resolveCurrentTask(todoSpan, task);
+
     const activate = async (evt: Event) => {
       evt.stopPropagation();
+      const target = currentTask();
       await this.onStateChange(
-        task,
-        this.stateManager.getNextState(task.state),
+        target,
+        this.stateManager.getNextState(target.state),
       );
     };
 
@@ -214,13 +229,19 @@ export class TaskItemRenderer {
         evt.preventDefault();
         evt.stopPropagation();
         const rect = todoSpan.getBoundingClientRect();
-        this.openStateMenuAtPosition(task, { x: rect.left, y: rect.bottom });
+        this.openStateMenuAtPosition(currentTask(), {
+          x: rect.left,
+          y: rect.bottom,
+        });
       }
       if (key === 'ContextMenu') {
         evt.preventDefault();
         evt.stopPropagation();
         const rect = todoSpan.getBoundingClientRect();
-        this.openStateMenuAtPosition(task, { x: rect.left, y: rect.bottom });
+        this.openStateMenuAtPosition(currentTask(), {
+          x: rect.left,
+          y: rect.bottom,
+        });
       }
     });
 
@@ -238,14 +259,14 @@ export class TaskItemRenderer {
         return;
       }
       lastMenuOpenTs = now;
-      this.openStateMenuAtMouseEvent(task, evt);
+      this.openStateMenuAtMouseEvent(currentTask(), evt);
     };
 
     const openMenuAtPositionOnce = (x: number, y: number) => {
       const now = Date.now();
       if (now - lastMenuOpenTs < MENU_DEBOUNCE_MS) return;
       lastMenuOpenTs = now;
-      this.openStateMenuAtPosition(task, { x, y });
+      this.openStateMenuAtPosition(currentTask(), { x, y });
     };
 
     // Right-click to open selection menu (Obsidian style)
@@ -362,7 +383,11 @@ export class TaskItemRenderer {
           clientY: y,
           bubbles: true,
         });
-        void this.onContextMenu(task, syntheticEvt, li.ownerDocument);
+        void this.onContextMenu(
+          elementTasks.get(li) ?? task,
+          syntheticEvt,
+          li.ownerDocument,
+        );
       },
     });
 
@@ -381,7 +406,11 @@ export class TaskItemRenderer {
       evt.preventDefault();
       evt.stopPropagation();
       if (this.onContextMenu) {
-        void this.onContextMenu(task, evt, li.ownerDocument);
+        void this.onContextMenu(
+          elementTasks.get(li) ?? task,
+          evt,
+          li.ownerDocument,
+        );
       }
     });
   }
@@ -424,6 +453,7 @@ export class TaskItemRenderer {
     li.setAttribute('data-source', source);
     li.setAttribute('data-path', task.path);
     li.setAttribute('data-line', String(task.line));
+    elementTasks.set(li, task);
     if (task.isTableTask && task.tableCell) {
       li.setAttribute('data-cell-index', String(task.tableCell.cellIndex));
     }
@@ -502,7 +532,7 @@ export class TaskItemRenderer {
         target instanceof HTMLElement &&
         !target.hasClass('todo-task-keyword')
       ) {
-        void this.onLocationOpen(task);
+        void this.onLocationOpen(elementTasks.get(li) ?? task);
       }
     });
 
@@ -518,6 +548,9 @@ export class TaskItemRenderer {
    * Update an existing DOM element with new task data (for smart diff)
    */
   updateTaskElementContent(task: Task, element: HTMLLIElement): void {
+    elementTasks.set(element, task);
+    element.setAttribute('data-path', task.path);
+    element.setAttribute('data-line', String(task.line));
     // Ensure draggable is set for reused elements
     element.draggable = !Platform.isMobile;
 
