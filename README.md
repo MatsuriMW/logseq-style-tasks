@@ -74,7 +74,7 @@
 
 ## 关于本分支与维护
 
-本分支诞生于从 Logseq 迁移至 Obsidian 的日常日记需求，并已获得 [Stephen Cross 的认可](https://github.com/scross01/obsidian-todoseq/issues/87)。我们会持续跟进上游 TODOseq 的版本更新（`1.3.1` 基于 TODOseq `0.25.0`），通用修复会提交回上游；若上游吸收了某项特性，本分支会相应移除重复实现。
+本分支诞生于从 Logseq 迁移至 Obsidian 的日常日记需求，并已获得 [Stephen Cross 的认可](https://github.com/scross01/obsidian-todoseq/issues/87)。我们会持续跟进上游 TODOseq 的版本更新（`1.3.2` 基于 TODOseq `0.25.0`），通用修复会提交回上游；若上游吸收了某项特性，本分支会相应移除重复实现。
 
 - 本插件新增功能的问题：[在此提交 Issue](https://github.com/MatsuriMW/logseq-style-tasks/issues)
 - 原版 TODOseq 也存在的问题：[请向上游反馈](https://github.com/scross01/obsidian-todoseq/issues)
@@ -166,7 +166,7 @@ Disable TODOseq before enabling this plugin so both don't scan the same vault at
 
 ### About this fork & maintenance
 
-Created for daily Logseq-to-Obsidian journaling with [Stephen Cross's blessing](https://github.com/scross01/obsidian-todoseq/issues/87). This fork tracks upstream TODOseq releases (`1.3.1` is based on TODOseq `0.25.0`), sends general fixes upstream, and drops fork features if upstream adopts them.
+Created for daily Logseq-to-Obsidian journaling with [Stephen Cross's blessing](https://github.com/scross01/obsidian-todoseq/issues/87). This fork tracks upstream TODOseq releases (`1.3.2` is based on TODOseq `0.25.0`), sends general fixes upstream, and drops fork features if upstream adopts them.
 
 - Issues with Logseq Style Tasks additions: [report here](https://github.com/MatsuriMW/logseq-style-tasks/issues)
 - Issues that also occur in TODOseq: [report upstream](https://github.com/scross01/obsidian-todoseq/issues)

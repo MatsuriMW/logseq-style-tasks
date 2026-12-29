@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 1.3.2
 
 - Pressing **Enter** at the end of a task line that has owned metadata below it (or on an earlier metadata line such as `STARTED:` above `CLOSED:`) now skips past the contiguous metadata block and continues at the parent task's list or indentation level, keeping timestamps attached so compact inline timestamps fold immediately.
 - Fixed compact inline timestamps skipping footnote tasks and tasks prefixed with bold inline timestamps (such as `- **10:30** DONE ...`).
