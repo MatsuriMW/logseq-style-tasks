@@ -3,6 +3,7 @@ import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { runCommandById } from './helpers/assertions';
 import { openFileInEditor, readEditorContent } from './helpers/editor-utils';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -10,15 +11,16 @@ let page: Page;
 async function parentProgress(
   targetPage: Page,
 ): Promise<{ count: number; completed: number } | null> {
-  return targetPage.evaluate(() => {
+  return targetPage.evaluate((pluginId) => {
     const app = (window as any).app;
-    const tasks =
-      app.plugins.plugins.todoseq.taskStateManager.getTasks() as Array<{
-        path: string;
-        text: string;
-        subtaskCount: number;
-        subtaskCompletedCount: number;
-      }>;
+    const tasks = app.plugins.plugins[
+      pluginId
+    ].taskStateManager.getTasks() as Array<{
+      path: string;
+      text: string;
+      subtaskCount: number;
+      subtaskCompletedCount: number;
+    }>;
     const parent = tasks.find(
       (task) =>
         task.path.endsWith('subtask-progress.md') &&
@@ -27,7 +29,7 @@ async function parentProgress(
     return parent
       ? { count: parent.subtaskCount, completed: parent.subtaskCompletedCount }
       : null;
-  });
+  }, PLUGIN_ID);
 }
 
 test.beforeAll(async () => {
@@ -240,12 +242,12 @@ test.describe('Editor interactions', () => {
     // The sibling sits outside the parent's parsed span: no progress change.
     expect(await parentProgress(page)).toEqual({ count: 2, completed: 1 });
 
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
       const view = app.workspace.activeLeaf?.view;
       if (typeof view?.save === 'function') await view.save();
-      await app.plugins.plugins.todoseq?.vaultScanner?.scanVault?.();
-    });
+      await app.plugins.plugins[pluginId]?.vaultScanner?.scanVault?.();
+    }, PLUGIN_ID);
     await page.waitForTimeout(700);
 
     expect(await parentProgress(page)).toEqual({ count: 2, completed: 1 });

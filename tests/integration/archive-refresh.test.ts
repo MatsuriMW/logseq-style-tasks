@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { openTodoseqPanel, waitForTaskListVisible } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -53,19 +54,19 @@ async function seedArchiveFile(page: Page, withTable: boolean): Promise<void> {
 }
 
 async function rescan(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    const plugin = app?.plugins?.plugins?.todoseq;
+    const plugin = app?.plugins?.plugins?.[pluginId];
     await plugin?.vaultScanner?.scanVault();
-  });
+  }, PLUGIN_ID);
 }
 
 /** Enable DONE→ARCHIVED mapping and set days criterion. */
 async function enableMapping(page: Page): Promise<void> {
   await page.evaluate(
-    ({ days }) => {
+    ({ days, pluginId }) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.taskArchive.stateMappings = [
         { source: 'DONE', enabled: true, target: 'ARCHIVED' },
       ];
@@ -73,25 +74,30 @@ async function enableMapping(page: Page): Promise<void> {
       plugin.settings.taskArchive.criterionDays = days;
       void plugin.saveSettings();
     },
-    { days: DAYS_THRESHOLD },
+    { days: DAYS_THRESHOLD, pluginId: PLUGIN_ID },
   );
 }
 
 async function listTaskStates(page: Page): Promise<string[]> {
-  return page.evaluate((file) => {
-    const app = (window as any).app;
-    const tasks = app.plugins.plugins.todoseq.taskStateManager.getTasks();
-    return tasks
-      .filter((t: TestTask) => t.path === file)
-      .map((t: TestTask) => t.state);
-  }, FILE);
+  return page.evaluate(
+    ({ file, pluginId }) => {
+      const app = (window as any).app;
+      const tasks = app.plugins.plugins[pluginId].taskStateManager.getTasks();
+      return tasks
+        .filter((t: TestTask) => t.path === file)
+        .map((t: TestTask) => t.state);
+    },
+    { file: FILE, pluginId: PLUGIN_ID },
+  );
 }
 
 async function runArchiveViaDialog(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    await app.commands.executeCommandById('todoseq:archive-completed-tasks');
-  });
+    await app.commands.executeCommandById(
+      `${pluginId}:archive-completed-tasks`,
+    );
+  }, PLUGIN_ID);
   await page.waitForSelector('.todoseq-archive-modal', { timeout: 5000 });
   await page.waitForTimeout(200);
   // All preview rows default to included — click Apply.
@@ -104,18 +110,20 @@ async function runArchiveViaDialog(page: Page): Promise<void> {
 }
 
 async function runUndo(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    await app.commands.executeCommandById('todoseq:archive-undo-last-run');
-  });
+    await app.commands.executeCommandById(`${pluginId}:archive-undo-last-run`);
+  }, PLUGIN_ID);
   await page.waitForTimeout(600);
 }
 
 async function reopenDialogAndCountMatches(page: Page): Promise<number> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (pluginId) => {
     const app = (window as any).app;
-    await app.commands.executeCommandById('todoseq:archive-completed-tasks');
-  });
+    await app.commands.executeCommandById(
+      `${pluginId}:archive-completed-tasks`,
+    );
+  }, PLUGIN_ID);
   await page.waitForSelector('.todoseq-archive-modal', { timeout: 5000 });
   await page.waitForTimeout(300);
   const countText = await page.textContent('.todoseq-archive-preview-count');
@@ -198,16 +206,19 @@ test.describe('Archive state refresh (regression)', () => {
     await runUndo(page);
 
     // Cell task must be back in the manager with DONE + cell identity.
-    const cellTasks = await page.evaluate((file): TestTask[] => {
-      const app = (window as any).app;
-      const tasks = app.plugins.plugins.todoseq.taskStateManager.getTasks();
-      return tasks.filter(
-        (t: TestTask) =>
-          t.path === file &&
-          t.isTableTask === true &&
-          t.rawText.includes('Table task'),
-      );
-    }, FILE);
+    const cellTasks = await page.evaluate(
+      ({ file, pluginId }): TestTask[] => {
+        const app = (window as any).app;
+        const tasks = app.plugins.plugins[pluginId].taskStateManager.getTasks();
+        return tasks.filter(
+          (t: TestTask) =>
+            t.path === file &&
+            t.isTableTask === true &&
+            t.rawText.includes('Table task'),
+        );
+      },
+      { file: FILE, pluginId: PLUGIN_ID },
+    );
     expect(cellTasks).toHaveLength(1);
     expect(cellTasks[0].state).toBe('DONE');
     expect(cellTasks[0].tableCell?.cellIndex).toBe(0);
@@ -240,10 +251,12 @@ test.describe('Archive state refresh (regression)', () => {
     await page.waitForTimeout(300);
 
     // Open the dialog: both sibling cells must render as separate preview rows.
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
-      await app.commands.executeCommandById('todoseq:archive-completed-tasks');
-    });
+      await app.commands.executeCommandById(
+        `${pluginId}:archive-completed-tasks`,
+      );
+    }, PLUGIN_ID);
     await page.waitForSelector('.todoseq-archive-modal', { timeout: 5000 });
     await page.waitForTimeout(300);
     const previewRows = page.locator(

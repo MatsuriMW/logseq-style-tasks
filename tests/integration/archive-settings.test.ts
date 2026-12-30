@@ -6,6 +6,7 @@ import {
   navigateToPluginTab,
   closeSettings,
 } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -33,15 +34,15 @@ test.describe('Archive settings dynamic mapping rows (plan 014)', () => {
   test.beforeEach(async () => {
     await resetVaultState(page);
     // Baseline: no additional keywords, so mapping rows mirror the built-ins.
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.additionalCompletedKeywords = [];
       plugin.settings.additionalArchivedKeywords = [];
       plugin.settings.taskArchive.autoArchiveEnabled = false;
       void plugin.saveSettings();
       void plugin.recreateParser();
-    });
+    }, PLUGIN_ID);
     await page.waitForTimeout(300);
   });
 
@@ -75,14 +76,14 @@ test.describe('Archive settings dynamic mapping rows (plan 014)', () => {
 
   test('configured mapping survives the re-render', async () => {
     // Configure the DONE mapping BEFORE opening settings.
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.taskArchive.stateMappings = [
         { source: 'DONE', enabled: true, target: 'ARCHIVED' },
       ];
       void plugin.saveSettings();
-    });
+    }, PLUGIN_ID);
 
     const settingsPage = await openSettings(page);
     await navigateToPluginTab(settingsPage, 'TODOseq');
@@ -110,13 +111,13 @@ test.describe('Archive settings dynamic mapping rows (plan 014)', () => {
 
   test('archive keyword addition appears in the mapping dropdown options', async () => {
     // Seed the setting before opening so the built rows read the fresh set.
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.additionalArchivedKeywords = ['ABANDONED'];
       void plugin.saveSettings();
       void plugin.recreateParser();
-    });
+    }, PLUGIN_ID);
     await page.waitForTimeout(400);
 
     const settingsPage = await openSettings(page);

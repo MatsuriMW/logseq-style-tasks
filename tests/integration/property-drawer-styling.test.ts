@@ -3,6 +3,7 @@ import { Page } from 'playwright';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { openFileInEditor } from './helpers/editor-utils';
+import { PLUGIN_ID } from './helpers/harness';
 
 const FILE = 'property-drawer-styling';
 const EDGE_FILE = 'property-drawer-fold-edges';
@@ -34,7 +35,7 @@ let page: Page;
 /** Write a markdown fixture through the vault API and rescan. */
 async function writeMarkdown(path: string, body: string): Promise<void> {
   await page.evaluate(
-    async ({ path, body }) => {
+    async ({ path, body, pluginId }) => {
       const app = (window as any).app;
       const existing = app.vault.getAbstractFileByPath(path);
       if (existing) {
@@ -42,9 +43,9 @@ async function writeMarkdown(path: string, body: string): Promise<void> {
       } else {
         await app.vault.create(path, body);
       }
-      await app.commands.executeCommandById('todoseq:rescan-vault');
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
     },
-    { path, body },
+    { path, body, pluginId: PLUGIN_ID },
   );
   await page.waitForTimeout(500);
 }
@@ -480,12 +481,12 @@ test('the hide setting removes every task property block from reading view only'
   const before = await readMarkdown(FILE);
 
   try {
-    await page.evaluate(async () => {
-      const plugin = (window as any).app.plugins.plugins.todoseq;
+    await page.evaluate(async (pluginId) => {
+      const plugin = (window as any).app.plugins.plugins[pluginId];
       plugin.settings.hideTaskPropertiesInReadingView = true;
       await plugin.saveSettings();
       plugin.refreshReaderViewFormatter();
-    });
+    }, PLUGIN_ID);
 
     await expect(view.locator('.todoseq-properties-toggle')).toHaveCount(0);
     const hidden = await view
@@ -520,12 +521,12 @@ test('the hide setting removes every task property block from reading view only'
     expect(editorShowsDrawer).toBe(true);
 
     await openInReadingMode();
-    await page.evaluate(async () => {
-      const plugin = (window as any).app.plugins.plugins.todoseq;
+    await page.evaluate(async (pluginId) => {
+      const plugin = (window as any).app.plugins.plugins[pluginId];
       plugin.settings.hideTaskPropertiesInReadingView = false;
       await plugin.saveSettings();
       plugin.refreshReaderViewFormatter();
-    });
+    }, PLUGIN_ID);
 
     await expect(view.locator('.todoseq-properties-toggle')).toHaveCount(2);
     const toggle = view.locator('.todoseq-properties-toggle').first();
@@ -537,12 +538,12 @@ test('the hide setting removes every task property block from reading view only'
         .first(),
     ).toBeVisible();
   } finally {
-    await page.evaluate(async () => {
-      const plugin = (window as any).app.plugins.plugins.todoseq;
+    await page.evaluate(async (pluginId) => {
+      const plugin = (window as any).app.plugins.plugins[pluginId];
       plugin.settings.hideTaskPropertiesInReadingView = false;
       await plugin.saveSettings();
       plugin.refreshReaderViewFormatter();
-    });
+    }, PLUGIN_ID);
   }
 });
 

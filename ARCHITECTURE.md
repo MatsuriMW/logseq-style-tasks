@@ -30,6 +30,7 @@ graph TB
              VaultScanner["VaultScanner<br/>File Monitoring"]
              UpdateCoordinator["TaskUpdateCoordinator<br/>Update Pipeline"]
              EditorController["EditorController<br/>Editor Operations"]
+             EditorDateCommands["EditorDateCommands<br/>Date Command Target & Insertion"]
              TaskWriter["TaskWriter<br/>File Operations"]
              EventCoordinator["EventCoordinator<br/>Unified Event Handling"]
              PropertySearchEngine["PropertySearchEngine<br/>Property Search"]
@@ -44,6 +45,7 @@ graph TB
         subgraph "UI Layer"
             UIManager["UIManager<br/>UI Coordination"]
             EditorDecorationRefresher["EditorDecorationRefresher<br/>IME-safe Refresh"]
+            TaskBlockEnter["taskBlockEnterExtension<br/>Metadata-aware Enter"]
             TaskListView["TaskListView<br/>Main Task Panel"]
             ReaderFormatter["ReaderViewFormatter<br/>Reader Mode"]
             StatusBarManager["StatusBarManager<br/>Status Bar"]
@@ -104,6 +106,7 @@ graph TB
             OrgPatterns["OrgPatterns<br/>Org-mode Patterns"]
             DateRepeater["DateRepeater<br/>Date Repeat Logic"]
             TaskFormat["TaskFormat<br/>Task Formatting"]
+            EditorTaskTarget["editor-task-target<br/>Cursor & Metadata Block Resolution"]
         end
 
         subgraph "Lifecycle"
@@ -1641,5 +1644,6 @@ Fork-specific features are isolated under `src/logseq-style/` so upstream TODOse
 - **`task-list-status-strip.ts`**: DOM controller for the Task List toolbar's horizontal status count strip (`All` plus per-status exclusive filter pills), reusing pill elements in place with keyboard navigation and destination pulse feedback.
 - **`task-list-status-sections.ts`**: DOM helpers for collapsible sticky status section headers, in-place header updates preserving button focus, and scroll-snap anchoring when collapsing a long section from inside it.
 - **`tag-cycle-groups.ts`**: User-defined custom `#tag` cycle commands preserving trailing `^todoseq-...` block anchors, complementing `cycle-groups.ts` (`Cycle all task states` + keyword groups) and `priority.ts` (`Cycle priority` + Eisenhower toggles).
-- **`compact-timestamps.ts` / `compact-timestamps-editor.ts` / `compact-timestamps-reader.ts`**: Pure parser/formatter (layer 0), CodeMirror 6 Live Preview `StateField` (expands under cursor, preserves Source mode and intermediate `SCHEDULED:`/`DEADLINE:` lines), and Reading view post-processor helper for compact inline `STARTED:`/`CLOSED:` code chips without modifying underlying Markdown.
+- **`compact-timestamps.ts` / `compact-timestamps-editor.ts` / `compact-timestamps-reader.ts`**: Pure parser/formatter (layer 0), CodeMirror 6 Live Preview `StateField` (expands under cursor, preserves Source mode and intermediate `SCHEDULED:`/`DEADLINE:` lines, supports bullet, heading, footnote, bold inline timestamp prefixes, and plain/quoted keyword tasks), and Reading view post-processor helper for compact inline `STARTED:`/`CLOSED:` code chips without modifying underlying Markdown.
+- **Editor target & block-enter boundary (`src/utils/editor-task-target.ts`, `src/services/editor-date-commands.ts`, `src/view/editor-extensions/task-block-enter.ts`)**: Layer 0 `editor-task-target.ts` is the single cursor-to-task and contiguous metadata-block resolver (`findTaskMetadataBlockEnd`, `findOwnedDrawerEnd`) shared across Layer 2 `EditorDateCommands` (scheduled/deadline insertion and date-picker targeting) and Layer 3 `taskBlockEnterExtension` (IME-safe Enter continuation past owned metadata blocks, skipping `:PROPERTIES:` drawer interiors).
 - **Layered stylesheet (`styles.css`)**: Fork rules at the bottom of `styles.css` sit in six layers: (1) strikethrough suppression under `body.tsq-no-completed-strikethrough` plus `.todoseq-agent-record`, (2) `--tsq-kw` color resolution placed after upstream's `(0,3,0)` completed/archived rules, (3) zero-specificity `:where(body:not(.tsq-agent-deck-active) ...)` fallback palette so Agent Deck and user CSS snippets always win regardless of load order (shared across keyword badges, status count pills, and sticky section headers in `.todoseq-panel`), (4) keyword icon layout and one-shot animations, (5) Task List status strip and collapsible sticky status sections, and (6) compact inline timestamps.

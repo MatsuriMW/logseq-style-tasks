@@ -10,6 +10,7 @@ import { test, expect } from '@playwright/test';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { closeAllModals, waitForTaskListVisible } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -73,11 +74,11 @@ function seedsNoteContent(): string {
 
 async function seedNotes(): Promise<void> {
   await page.evaluate(
-    async ({ note, seeds, noteContent, seedsContent }) => {
+    async ({ note, seeds, noteContent, seedsContent, pluginId }) => {
       const app = (window as any).app;
       await app.vault.adapter.write(note, noteContent);
       await app.vault.adapter.write(seeds, seedsContent);
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       await plugin.vaultScanner.scanVault();
     },
     {
@@ -85,6 +86,7 @@ async function seedNotes(): Promise<void> {
       seeds: SEEDS_NOTE,
       noteContent: dashboardNoteContent(),
       seedsContent: seedsNoteContent(),
+      pluginId: PLUGIN_ID,
     },
   );
 }
@@ -284,10 +286,10 @@ test.describe('Dashboard cards', () => {
       editor.setCursor({ line, ch: 0 });
     }, SEEDS_NOTE);
 
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      app.commands.executeCommandById('todoseq:set-priority-high');
-    });
+      app.commands.executeCommandById(`${pluginId}:set-priority-high`);
+    }, PLUGIN_ID);
 
     // Wait past the 150ms refresh debounce (and the write round-trip).
     await page.waitForTimeout(1_500);

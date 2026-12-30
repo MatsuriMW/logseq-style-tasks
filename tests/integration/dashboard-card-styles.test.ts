@@ -16,6 +16,7 @@ import { test, expect } from '@playwright/test';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { closeAllModals } from './helpers/assertions';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -75,7 +76,7 @@ function seedsNoteContent(): string {
 async function writeAndOpenHeatmap(): Promise<void> {
   await closeAllModals(page);
   await page.evaluate(
-    async ({ note, seeds, noteContent, seedsContent }) => {
+    async ({ note, seeds, noteContent, seedsContent, pluginId }) => {
       const app = (window as any).app;
       await app.vault.adapter.write(note, noteContent);
       await app.vault.adapter.write(seeds, seedsContent);
@@ -88,7 +89,7 @@ async function writeAndOpenHeatmap(): Promise<void> {
           throw new Error(`${path} not indexed after write`);
         }
       }
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       await plugin.vaultScanner.scanVault();
       const file = app.vault.getAbstractFileByPath(note);
       const leaf = app.workspace.getLeaf(false);
@@ -103,6 +104,7 @@ async function writeAndOpenHeatmap(): Promise<void> {
       seeds: SEEDS_NOTE,
       noteContent: heatmapNoteContent(),
       seedsContent: seedsNoteContent(),
+      pluginId: PLUGIN_ID,
     },
   );
 

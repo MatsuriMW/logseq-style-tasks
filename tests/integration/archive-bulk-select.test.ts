@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
+import { PLUGIN_ID } from './helpers/harness';
 
 let page: import('playwright').Page;
 
@@ -13,9 +14,9 @@ test.describe('Archive dialog bulk select (plan 015)', () => {
 
   test.beforeEach(async () => {
     await resetVaultState(page);
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.taskArchive.autoArchiveEnabled = false;
       plugin.settings.taskArchive.stateMappings = [
         { source: 'DONE', enabled: true, target: 'ARCHIVED' },
@@ -23,7 +24,7 @@ test.describe('Archive dialog bulk select (plan 015)', () => {
       plugin.settings.taskArchive.criterionMode = 'days';
       plugin.settings.taskArchive.criterionDays = 90;
       void plugin.saveSettings();
-    });
+    }, PLUGIN_ID);
   });
 
   test.afterEach(async () => {
@@ -55,18 +56,20 @@ test.describe('Archive dialog bulk select (plan 015)', () => {
       { file: FILE, count },
     );
     await page.waitForTimeout(300);
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
-      await app.commands.executeCommandById('todoseq:rescan-vault');
-    });
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
+    }, PLUGIN_ID);
     await page.waitForTimeout(600);
   }
 
   async function openDialog(): Promise<void> {
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
-      await app.commands.executeCommandById('todoseq:archive-completed-tasks');
-    });
+      await app.commands.executeCommandById(
+        `${pluginId}:archive-completed-tasks`,
+      );
+    }, PLUGIN_ID);
     await page.waitForSelector('.todoseq-archive-modal', { timeout: 5000 });
     await page.waitForTimeout(200);
   }
@@ -147,12 +150,12 @@ test.describe('Archive dialog bulk select (plan 015)', () => {
 
   test('empty result state: apply button says Nothing to archive, not Archive 0 tasks', async () => {
     // No matching tasks seeded: criterionDays far beyond any seeded CLOSED.
-    await page.evaluate(() => {
+    await page.evaluate((pluginId) => {
       const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
+      const plugin = app.plugins.plugins[pluginId];
       plugin.settings.taskArchive.criterionDays = 3650;
       void plugin.saveSettings();
-    });
+    }, PLUGIN_ID);
     await openDialog();
 
     await expect(page.locator('.todoseq-archive-empty')).toHaveText(

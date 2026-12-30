@@ -19,7 +19,7 @@ import { Page } from 'playwright';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getPage } from './helpers/session';
-import { TEST_VAULT_DIR, REPO_ROOT } from './helpers/harness';
+import { TEST_VAULT_DIR, REPO_ROOT, PLUGIN_ID } from './helpers/harness';
 import { openTodoseqPanel, waitForTaskListVisible } from './helpers/assertions';
 import { openFileInEditor } from './helpers/editor-utils';
 import {
@@ -109,10 +109,10 @@ test.describe('performance profiling (report-only)', () => {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, file.content);
     }
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as unknown as { app: any }).app;
-      await app.commands.executeCommandById('todoseq:rescan-vault');
-    });
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
+    }, PLUGIN_ID);
     // Settle on the plugin's real state, never a fixed sleep: at size `l`
     // a 2000ms sleep races the seed scan + chunked render, so sections
     // measured a partially-settled app (the scanner's in-progress guard
@@ -148,12 +148,12 @@ test.describe('performance profiling (report-only)', () => {
       'obsidian-rescan',
       ITER,
       async () => {
-        await page.evaluate(async () => {
+        await page.evaluate(async (pluginId) => {
           const app = (window as unknown as { app: any }).app;
           // Await the scan itself: the rescan command only dispatches it,
           // so timing the command would measure dispatch, not the scan.
-          await app.plugins.plugins.todoseq.vaultScanner.scanVault();
-        });
+          await app.plugins.plugins[pluginId].vaultScanner.scanVault();
+        }, PLUGIN_ID);
       },
       undefined,
       true, // long-task observation (yield/chunk design check)
@@ -330,12 +330,12 @@ test.describe('performance profiling (report-only)', () => {
       'obsidian-archive-dialog-open',
       ITER,
       async () => {
-        await page.evaluate(async () => {
+        await page.evaluate(async (pluginId) => {
           const app = (window as unknown as { app: any }).app;
           await app.commands.executeCommandById(
-            'todoseq:archive-completed-tasks',
+            `${pluginId}:archive-completed-tasks`,
           );
-        });
+        }, PLUGIN_ID);
         await page.waitForSelector('.todoseq-archive-modal', {
           state: 'visible',
         });

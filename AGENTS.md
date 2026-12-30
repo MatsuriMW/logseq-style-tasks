@@ -25,12 +25,13 @@ See `ARCHITECTURE.md` for full design; fork-specific features live in `src/logse
 - `TaskUpdateCoordinator`: single state-update entry point with optimistic UI.
 - `RecurrenceCoordinator` (50ms delayed updates) / `RecurrenceManager`.
 - `TransitionParser` / `TaskStateTransitionManager`: declarative state transitions and cycling.
+- `editor-task-target.ts` (Layer 0) → `EditorDateCommands` (Layer 2) / `taskBlockEnterExtension` (Layer 3): single cursor-to-task and contiguous metadata-block resolver for date commands, date pickers, and IME-safe block-aware Enter.
 - `TaskContextMenu`, `SmartDateProcessor` / `NaturalDateParser`, `CodeCommentTaskParser`.
 - Key utilities: `yieldToEventLoop()` during vault scans, `taskComparator` (path then line), `refreshReaderViewFormatter()` (`previewMode.rerender(true)`), `RegexCache`.
 
 ## Commit & Asset Red Lines
 
-- Never stage/commit: `plans/`, `.freebuff/`, `.obsidian/plugins/todoseq/data.json`. Do not `git push` unless asked.
+- Never stage/commit: `plans/`, `.freebuff/`, `.obsidian/plugins/*/data.json`. Do not `git push` unless asked.
 - `git ls-files` is authoritative — tracked markdown (including all of `examples/`) is normal repo content.
 - **Demo seeds** (`tests/screenshot-seed-lint.test.ts`): TODOseq syntax only (`SCHEDULED:`/`DEADLINE:`/`CLOSED:`/`STARTED:` lines below task, `[#A]`/`[#B]`/`[#C]`, `- [ ]`/`- [x]`, no inline `<date>` or completion emoji), focused scenes, no H1, dates relative to today.
 - **`docs/assets/` screenshots**: Never regenerate as a side effect or commit regenerated images without human visual review of each image against its docs section. `npm run docs:screenshots -- --check` is manual/informational (no CI job runs it); note stale rows in PR summary instead of regenerating. State changed image files and reasons in the commit message.
@@ -38,10 +39,12 @@ See `ARCHITECTURE.md` for full design; fork-specific features live in `src/logse
 ## Commands
 
 ```bash
-npm run format              # prettier --write . (run before lint)
+npm run verify:fast         # version check, diff check, changed prettier, 0-warn lint, build, UTC tests, coverage floor
+npm run verify:full         # verify:fast + core real-Obsidian Playwright E2E suite
+npm run format              # prettier --write . (run before lint; prefer verify:fast for changed files)
 npm run lint                # eslint .
 npm run build               # tsc --noEmit --skipLibCheck && esbuild production
-npm test                    # jest unit suite (use TZ=UTC npm test on non-UTC hosts if needed)
+npm test                    # jest unit suite (pinned to TZ=UTC via scripts/run-jest.mjs)
 npm test -- --testNamePattern="pattern"
 npm run perf:node           # report-only -> output/perf/
 npm run perf:obsidian       # report-only; see scripts/perf/README.md

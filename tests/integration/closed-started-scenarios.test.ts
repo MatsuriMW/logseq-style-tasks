@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { getPage } from './helpers/session';
 import { resetVaultState } from './helpers/test-reset';
 import { readVaultFile, openFileInEditor } from './helpers/editor-utils';
+import { PLUGIN_ID } from './helpers/harness';
 import { Page } from 'playwright';
 
 let page: Page;
@@ -52,12 +53,15 @@ test.describe('CLOSED/STARTED scenarios', () => {
   async function setSettings(
     overrides: Record<string, unknown>,
   ): Promise<void> {
-    await page.evaluate((ov) => {
-      const app = (window as any).app;
-      const plugin = app.plugins.plugins.todoseq;
-      Object.assign(plugin.settings, ov);
-      void plugin.saveSettings();
-    }, overrides);
+    await page.evaluate(
+      ({ ov, pluginId }) => {
+        const app = (window as any).app;
+        const plugin = app.plugins.plugins[pluginId];
+        Object.assign(plugin.settings, ov);
+        void plugin.saveSettings();
+      },
+      { ov: overrides, pluginId: PLUGIN_ID },
+    );
     await page.waitForTimeout(200);
   }
 
@@ -75,10 +79,10 @@ test.describe('CLOSED/STARTED scenarios', () => {
       { path: FILE, body: content },
     );
     await page.waitForTimeout(300);
-    await page.evaluate(async () => {
+    await page.evaluate(async (pluginId) => {
       const app = (window as any).app;
-      await app.commands.executeCommandById('todoseq:rescan-vault');
-    });
+      await app.commands.executeCommandById(`${pluginId}:rescan-vault`);
+    }, PLUGIN_ID);
     await page.waitForTimeout(600);
     await openFileInEditor(page, BASENAME);
   }
@@ -89,9 +93,9 @@ test.describe('CLOSED/STARTED scenarios', () => {
    */
   async function setTaskState(state: string): Promise<void> {
     await page.evaluate(
-      async ({ path, newState }) => {
+      async ({ path, newState, pluginId }) => {
         const app = (window as any).app;
-        const plugin = app.plugins.plugins.todoseq;
+        const plugin = app.plugins.plugins[pluginId];
         const tasks = plugin.taskStateManager
           .getTasks()
           .filter((t: any) => t.path === path);
@@ -102,7 +106,7 @@ test.describe('CLOSED/STARTED scenarios', () => {
         }
         await plugin.taskUpdateCoordinator.updateTaskState(tasks[0], newState);
       },
-      { path: FILE, newState: state },
+      { path: FILE, newState: state, pluginId: PLUGIN_ID },
     );
     await page.waitForTimeout(400);
   }
